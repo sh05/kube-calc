@@ -1,0 +1,10 @@
+- group: argoproj.io
+  kind: Rollout
+  podSpecPath: spec/template/spec
+  replicasPath: spec/replicas
+
+- group: hogecustomresource
+  version: v1
+  kind: HogeDeployment
+  containerPath: spec/hoge/spec/template/spec
+  replicasPath: spec/replicas

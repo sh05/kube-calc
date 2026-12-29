@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: inference-worker
+  namespace: ml
+spec:
+  resources:
+    requests:
+      cpu: "2"
+      memory: "4Gi"
+    limits:
+      cpu: "4"
+      memory: "8Gi"
+  containers:
+    - name: server
+      image: example.com/inference-server:1.0
+      resources:
+        requests:
+          cpu: "500m"
+          memory: "1Gi"
+          nvidia.com/gpu: "1"
+        limits:
+          cpu: "1"
+          memory: "2Gi"
+          nvidia.com/gpu: "1"
