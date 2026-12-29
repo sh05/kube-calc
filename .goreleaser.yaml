@@ -1,11 +1,11 @@
 version: 2
 
-project_name: kubectl-container-resource-aggregator
+project_name: kube-calc
 
 builds:
-  - id: kubectl-container_resource_aggregator
-    main: ./cmd/kubectl-container_resource_aggregator
-    binary: kubectl-container_resource_aggregator
+  - id: kube-calc
+    main: ./cmd/kube-calc
+    binary: kube-calc
     env:
       - CGO_ENABLED=0
     goos:
@@ -15,10 +15,26 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X github.com/sh05/kubectl-container-resource-aggregator/pkg/cmd.Version={{.Version}}
+      - -s -w -X github.com/sh05/kube-calc/internal/cli.Version={{.Version}}
+  - id: kubectl-calc
+    main: ./cmd/kubectl-calc
+    binary: kubectl-calc
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/sh05/kube-calc/internal/cli.Version={{.Version}}
 
 archives:
   - id: default
+    ids:
+      - kube-calc
+      - kubectl-calc
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"

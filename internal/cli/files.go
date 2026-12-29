@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/manifest"
+	"github.com/sh05/kube-calc/internal/manifest"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 

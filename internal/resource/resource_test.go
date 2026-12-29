@@ -313,8 +313,8 @@ func TestAggregate(t *testing.T) {
 
 			assertQuantityMapEqual(t, "InitMaxRequests", got.InitMaxRequests, tc.wantInitReq)
 			assertQuantityMapEqual(t, "InitMaxLimits", got.InitMaxLimits, tc.wantInitLim)
-			assertQuantityMapEqual(t, "TotalRequests", got.TotalRequests, tc.wantTotReq)
-			assertQuantityMapEqual(t, "TotalLimits", got.TotalLimits, tc.wantTotLim)
+			assertQuantityMapEqual(t, "TotalRequests", got.ContainerRequests, tc.wantTotReq)
+			assertQuantityMapEqual(t, "TotalLimits", got.ContainerLimits, tc.wantTotLim)
 			assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, tc.wantEffReq)
 			assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, tc.wantEffLim)
 		})
@@ -338,9 +338,9 @@ func TestAggregateDeepCopySafety(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	tot := s.TotalRequests["cpu"]
+	tot := s.ContainerRequests["cpu"]
 	tot.Add(mustQty(t, "2.5"))
-	s.TotalRequests["cpu"] = tot
+	s.ContainerRequests["cpu"] = tot
 
 	eff := s.EffectiveRequests["cpu"]
 	want := mustQty(t, "1.5")
@@ -351,11 +351,11 @@ func TestAggregateDeepCopySafety(t *testing.T) {
 
 func TestSummaryFormat(t *testing.T) {
 	s := NewSummary()
-	s.TotalRequests["memory"] = mustQty(t, "64Mi")
+	s.ContainerRequests["memory"] = mustQty(t, "64Mi")
 	s.EffectiveRequests["memory"] = mustQty(t, "64Mi")
-	s.TotalRequests["cpu"] = mustQty(t, "250m")
+	s.ContainerRequests["cpu"] = mustQty(t, "250m")
 	s.EffectiveRequests["cpu"] = mustQty(t, "250m")
-	s.TotalLimits["gpu"] = mustQty(t, "1")
+	s.ContainerLimits["gpu"] = mustQty(t, "1")
 	s.EffectiveLimits["gpu"] = mustQty(t, "1")
 
 	out := s.Format()
@@ -371,12 +371,12 @@ func TestSummaryFormat(t *testing.T) {
 	}
 	for _, want := range []string{
 		"InitMax Requests: 0",
-		"Total Requests:   250m",
+		"Container Requests: 250m",
 		"Effective Request: 250m",
-		"Total Requests:   64Mi",
+		"Container Requests: 64Mi",
 		"Effective Request: 64Mi",
 		"InitMax Limits:   0",
-		"Total Limits:     1",
+		"Container Limits:   1",
 		"Effective Limit:  1",
 	} {
 		if !strings.Contains(out, want) {
@@ -584,7 +584,7 @@ func TestAggregateNativeSidecars(t *testing.T) {
 			}
 			assertQuantityMapEqual(t, "InitMaxRequests", got.InitMaxRequests, tc.wantInitReq)
 			assertQuantityMapEqual(t, "SidecarRequests", got.SidecarRequests, tc.wantSidecarReq)
-			assertQuantityMapEqual(t, "TotalRequests", got.TotalRequests, tc.wantTotReq)
+			assertQuantityMapEqual(t, "TotalRequests", got.ContainerRequests, tc.wantTotReq)
 			assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, tc.wantEffReq)
 
 			out := got.Format()

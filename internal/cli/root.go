@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"errors"
@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/manifest"
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/output"
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
+	"github.com/sh05/kube-calc/internal/config"
+	"github.com/sh05/kube-calc/internal/manifest"
+	"github.com/sh05/kube-calc/internal/output"
+	"github.com/sh05/kube-calc/internal/resource"
 	"github.com/spf13/cobra"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 )
@@ -34,21 +34,31 @@ type rootOptions struct {
 	excludeOverhead           bool
 }
 
-// NewRootCommand creates the root cobra command for the kubectl plugin.
+// NewRootCommand creates the root cobra command for the standalone kube-calc CLI.
 func NewRootCommand() *cobra.Command {
-	return NewRootCommandWithTTY(defaultIsTTY)
+	return NewRootCommandWithUse("kube-calc")
+}
+
+// NewRootCommandWithUse creates the root cobra command with a custom command name (e.g., "calc" for kubectl-calc).
+func NewRootCommandWithUse(use string) *cobra.Command {
+	return NewRootCommandWithOptions(use, defaultIsTTY)
 }
 
 // NewRootCommandWithTTY creates the root cobra command with a custom TTY detector (useful for tests).
 func NewRootCommandWithTTY(isTTY func(io.Reader) bool) *cobra.Command {
+	return NewRootCommandWithOptions("kube-calc", isTTY)
+}
+
+// NewRootCommandWithOptions creates the root cobra command with a custom name and TTY detector.
+func NewRootCommandWithOptions(use string, isTTY func(io.Reader) bool) *cobra.Command {
 	if isTTY == nil {
 		isTTY = defaultIsTTY
 	}
 	opts := &rootOptions{}
 
 	cmd := &cobra.Command{
-		Use:          "container-resource-aggregator",
-		Short:        "Aggregate container resource requests and limits across Kubernetes workloads",
+		Use:          use,
+		Short:        "Parse and calculate Kubernetes workload CPU/memory requests and limits",
 		Args:         cobra.NoArgs,
 		Version:      Version,
 		SilenceUsage: true,

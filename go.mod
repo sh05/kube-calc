@@ -1,4 +1,4 @@
-module github.com/sh05/kubectl-container-resource-aggregator
+module github.com/sh05/kube-calc
 
 go 1.27.0
 

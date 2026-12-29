@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/output"
+	"github.com/sh05/kube-calc/internal/output"
 	"sigs.k8s.io/yaml"
 )
 

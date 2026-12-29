@@ -1,0 +1,42 @@
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: calc
+spec:
+  version: "v0.1.0"
+  homepage: https://github.com/sh05/kube-calc
+  shortDescription: Parse and calculate Kubernetes workload CPU/memory requests and limits
+  description: |
+    Parses Kubernetes manifests from stdin, files, or directories and calculates
+    effective Pod-level and workload-level CPU, memory, and extended resource
+    requests and limits, including Native Sidecar (KEP-753), Pod-level resources
+    (KEP-2837), spec.overhead, replica scaling, and configurable Custom Resources.
+  platforms:
+    - selector:
+        matchLabels:
+          os: linux
+          arch: amd64
+      uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_linux_amd64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-calc
+    - selector:
+        matchLabels:
+          os: linux
+          arch: arm64
+      uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_linux_arm64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-calc
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: amd64
+      uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_darwin_amd64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-calc
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: arm64
+      uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_darwin_arm64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-calc

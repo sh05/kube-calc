@@ -146,7 +146,7 @@ func TestDefaultConfigPathAndLoadDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultConfigPath failed: %v", err)
 	}
-	want := filepath.Join(tmp, "kubectl-container-resource-aggregator", "config.yaml")
+	want := filepath.Join(tmp, "kube-calc", "config.yaml")
 	if got != want {
 		t.Errorf("DefaultConfigPath: got %q, want %q", got, want)
 	}

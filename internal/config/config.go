@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	appConfigDir  = "kubectl-container-resource-aggregator"
+	appConfigDir  = "kube-calc"
 	appConfigFile = "config.yaml"
 )
 

@@ -16,8 +16,8 @@ type Options struct {
 }
 
 type Summary struct {
-	TotalRequests     map[string]resource.Quantity
-	TotalLimits       map[string]resource.Quantity
+	ContainerRequests map[string]resource.Quantity
+	ContainerLimits   map[string]resource.Quantity
 	SidecarRequests   map[string]resource.Quantity
 	SidecarLimits     map[string]resource.Quantity
 	InitMaxRequests   map[string]resource.Quantity
@@ -31,8 +31,8 @@ type Summary struct {
 
 func NewSummary() *Summary {
 	return &Summary{
-		TotalRequests:     make(map[string]resource.Quantity),
-		TotalLimits:       make(map[string]resource.Quantity),
+		ContainerRequests: make(map[string]resource.Quantity),
+		ContainerLimits:   make(map[string]resource.Quantity),
 		SidecarRequests:   make(map[string]resource.Quantity),
 		SidecarLimits:     make(map[string]resource.Quantity),
 		InitMaxRequests:   make(map[string]resource.Quantity),
@@ -129,8 +129,8 @@ func processRegularContainers(podSpec map[string]interface{}, s *Summary, opts O
 			return err
 		}
 
-		sumValues(s.TotalRequests, reqMap)
-		sumValues(s.TotalLimits, limMap)
+		sumValues(s.ContainerRequests, reqMap)
+		sumValues(s.ContainerLimits, limMap)
 	}
 	return nil
 }
@@ -287,8 +287,8 @@ func sumValues(dest, src map[string]resource.Quantity) {
 }
 
 func calculateEffective(s *Summary, opts Options) {
-	runningReq := addMaps(s.TotalRequests, s.SidecarRequests)
-	runningLim := addMaps(s.TotalLimits, s.SidecarLimits)
+	runningReq := addMaps(s.ContainerRequests, s.SidecarRequests)
+	runningLim := addMaps(s.ContainerLimits, s.SidecarLimits)
 
 	mergeEffective(s.InitMaxRequests, runningReq, s.EffectiveRequests)
 	mergeEffective(s.InitMaxLimits, runningLim, s.EffectiveLimits)
@@ -380,7 +380,7 @@ func (s *Summary) Format() string {
 			if len(s.SidecarRequests) > 0 {
 				fmt.Fprintf(&b, "  Sidecar Requests: %s\n", formatQuantity(s.SidecarRequests, res))
 			}
-			fmt.Fprintf(&b, "  Total Requests:   %s\n", formatQuantity(s.TotalRequests, res))
+			fmt.Fprintf(&b, "  Container Requests: %s\n", formatQuantity(s.ContainerRequests, res))
 			if _, hasPodLevel := s.PodLevelRequests[res]; hasPodLevel {
 				fmt.Fprintf(&b, "  Pod-level Request: %s\n", formatQuantity(s.PodLevelRequests, res))
 			}
@@ -392,7 +392,7 @@ func (s *Summary) Format() string {
 			if len(s.SidecarLimits) > 0 {
 				fmt.Fprintf(&b, "  Sidecar Limits:   %s\n", formatQuantity(s.SidecarLimits, res))
 			}
-			fmt.Fprintf(&b, "  Total Limits:     %s\n", formatQuantity(s.TotalLimits, res))
+			fmt.Fprintf(&b, "  Container Limits:   %s\n", formatQuantity(s.ContainerLimits, res))
 			if _, hasPodLevel := s.PodLevelLimits[res]; hasPodLevel {
 				fmt.Fprintf(&b, "  Pod-level Limit:  %s\n", formatQuantity(s.PodLevelLimits, res))
 			}

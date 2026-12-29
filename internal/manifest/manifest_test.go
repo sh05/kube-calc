@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
+	"github.com/sh05/kube-calc/internal/config"
+	"github.com/sh05/kube-calc/internal/resource"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )

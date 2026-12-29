@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
+	"github.com/sh05/kube-calc/internal/resource"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 )
@@ -193,7 +193,7 @@ func TestFormatReportDetail(t *testing.T) {
 			"prod/Deployment/api (replicas=2):",
 			"InitMax Requests: 500m",
 			"Sidecar Requests: 100m",
-			"Total Requests:   300m",
+			"Container Requests: 300m",
 			"Effective Request: 550m",
 			"Overhead:         50m",
 			"Workload Total (replicas=2):",

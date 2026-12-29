@@ -9,7 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
+	"github.com/sh05/kube-calc/internal/resource"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 )
@@ -90,8 +90,8 @@ func BuildBreakdown(s *resource.Summary) *BreakdownReport {
 		return nil
 	}
 	return &BreakdownReport{
-		ContainerRequests: optionalQuantitiesToMap(s.TotalRequests),
-		ContainerLimits:   optionalQuantitiesToMap(s.TotalLimits),
+		ContainerRequests: optionalQuantitiesToMap(s.ContainerRequests),
+		ContainerLimits:   optionalQuantitiesToMap(s.ContainerLimits),
 		InitMaxRequests:   optionalQuantitiesToMap(s.InitMaxRequests),
 		InitMaxLimits:     optionalQuantitiesToMap(s.InitMaxLimits),
 		SidecarRequests:   optionalQuantitiesToMap(s.SidecarRequests),
