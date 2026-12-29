@@ -447,3 +447,307 @@ func TestAggregateTestdataManifests(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateNativeSidecars(t *testing.T) {
+	tests := []struct {
+		name           string
+		podSpec        map[string]interface{}
+		wantInitReq    map[string]string
+		wantSidecarReq map[string]string
+		wantTotReq     map[string]string
+		wantEffReq     map[string]string
+	}{
+		{
+			name: "sidecar(100m) -> init(400m) -> sidecar(200m) -> app(150m)",
+			podSpec: map[string]interface{}{
+				"initContainers": []interface{}{
+					map[string]interface{}{
+						"name":          "sidecar-1",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "100m"},
+						},
+					},
+					map[string]interface{}{
+						"name": "init-1",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "400m"},
+						},
+					},
+					map[string]interface{}{
+						"name":          "sidecar-2",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "200m"},
+						},
+					},
+				},
+				"containers": []interface{}{
+					map[string]interface{}{
+						"name": "app",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "150m"},
+						},
+					},
+				},
+			},
+			wantInitReq:    map[string]string{"cpu": "500m"},
+			wantSidecarReq: map[string]string{"cpu": "300m"},
+			wantTotReq:     map[string]string{"cpu": "150m"},
+			wantEffReq:     map[string]string{"cpu": "500m"},
+		},
+		{
+			name: "init(400m) -> sidecar(100m) -> sidecar(200m) -> app(150m)",
+			podSpec: map[string]interface{}{
+				"initContainers": []interface{}{
+					map[string]interface{}{
+						"name": "init-1",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "400m"},
+						},
+					},
+					map[string]interface{}{
+						"name":          "sidecar-1",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "100m"},
+						},
+					},
+					map[string]interface{}{
+						"name":          "sidecar-2",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "200m"},
+						},
+					},
+				},
+				"containers": []interface{}{
+					map[string]interface{}{
+						"name": "app",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "150m"},
+						},
+					},
+				},
+			},
+			wantInitReq:    map[string]string{"cpu": "400m"},
+			wantSidecarReq: map[string]string{"cpu": "300m"},
+			wantTotReq:     map[string]string{"cpu": "150m"},
+			wantEffReq:     map[string]string{"cpu": "450m"},
+		},
+		{
+			name: "multiple sidecars plus app exceed init",
+			podSpec: map[string]interface{}{
+				"initContainers": []interface{}{
+					map[string]interface{}{
+						"name":          "sidecar-1",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "200m", "memory": "128Mi"},
+						},
+					},
+					map[string]interface{}{
+						"name": "init-1",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "300m", "memory": "64Mi"},
+						},
+					},
+					map[string]interface{}{
+						"name":          "sidecar-2",
+						"restartPolicy": "Always",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "300m", "memory": "256Mi"},
+						},
+					},
+				},
+				"containers": []interface{}{
+					map[string]interface{}{
+						"name": "app",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "500m", "memory": "256Mi"},
+						},
+					},
+				},
+			},
+			wantInitReq:    map[string]string{"cpu": "500m", "memory": "384Mi"},
+			wantSidecarReq: map[string]string{"cpu": "500m", "memory": "384Mi"},
+			wantTotReq:     map[string]string{"cpu": "500m", "memory": "256Mi"},
+			wantEffReq:     map[string]string{"cpu": "1", "memory": "640Mi"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Aggregate(tc.podSpec)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertQuantityMapEqual(t, "InitMaxRequests", got.InitMaxRequests, tc.wantInitReq)
+			assertQuantityMapEqual(t, "SidecarRequests", got.SidecarRequests, tc.wantSidecarReq)
+			assertQuantityMapEqual(t, "TotalRequests", got.TotalRequests, tc.wantTotReq)
+			assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, tc.wantEffReq)
+
+			out := got.Format()
+			if !strings.Contains(out, "Sidecar Requests:") {
+				t.Errorf("expected Format() to include Sidecar Requests:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestAggregateOverheadAndExcludeOption(t *testing.T) {
+	podSpec := map[string]interface{}{
+		"overhead": map[string]interface{}{
+			"cpu":    "100m",
+			"memory": "128Mi",
+		},
+		"containers": []interface{}{
+			map[string]interface{}{
+				"name": "app",
+				"resources": map[string]interface{}{
+					"requests": map[string]interface{}{"cpu": "250m"},
+					"limits":   map[string]interface{}{"cpu": "500m"},
+				},
+			},
+		},
+	}
+
+	t.Run("overhead added only to non-zero effective resources", func(t *testing.T) {
+		got, err := Aggregate(podSpec)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertQuantityMapEqual(t, "Overhead", got.Overhead, map[string]string{"cpu": "100m", "memory": "128Mi"})
+		assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, map[string]string{"cpu": "350m"})
+		assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, map[string]string{"cpu": "600m"})
+
+		out := got.Format()
+		if !strings.Contains(out, "Overhead:         100m") {
+			t.Errorf("expected Format() to include Overhead line:\n%s", out)
+		}
+	})
+
+	t.Run("ExcludeOverhead skips adding overhead", func(t *testing.T) {
+		got, err := AggregateWithOptions(podSpec, Options{ExcludeOverhead: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, map[string]string{"cpu": "250m"})
+		assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, map[string]string{"cpu": "500m"})
+	})
+}
+
+func TestAggregatePodLevelResources(t *testing.T) {
+	podSpec := map[string]interface{}{
+		"resources": map[string]interface{}{
+			"requests": map[string]interface{}{"cpu": "1", "memory": "1Gi"},
+			"limits":   map[string]interface{}{"cpu": "2", "memory": "2Gi"},
+		},
+		"containers": []interface{}{
+			map[string]interface{}{
+				"name": "gpu-app",
+				"resources": map[string]interface{}{
+					"requests": map[string]interface{}{"cpu": "250m", "memory": "256Mi", "nvidia.com/gpu": "1"},
+					"limits":   map[string]interface{}{"cpu": "500m", "memory": "512Mi", "nvidia.com/gpu": "1"},
+				},
+			},
+		},
+	}
+
+	got, err := Aggregate(podSpec)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, map[string]string{
+		"cpu":            "1",
+		"memory":         "1Gi",
+		"nvidia.com/gpu": "1",
+	})
+	assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, map[string]string{
+		"cpu":            "2",
+		"memory":         "2Gi",
+		"nvidia.com/gpu": "1",
+	})
+
+	out := got.Format()
+	for _, want := range []string{"Pod-level Request: 1", "Pod-level Limit:  2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected Format() to contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAggregateLimitsAsDefaultRequests(t *testing.T) {
+	podSpec := map[string]interface{}{
+		"containers": []interface{}{
+			map[string]interface{}{
+				"name": "app",
+				"resources": map[string]interface{}{
+					"requests": map[string]interface{}{"cpu": "100m"},
+					"limits":   map[string]interface{}{"cpu": "500m", "memory": "256Mi"},
+				},
+			},
+		},
+	}
+
+	t.Run("disabled by default", func(t *testing.T) {
+		got, err := Aggregate(podSpec)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, map[string]string{"cpu": "100m"})
+		assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, map[string]string{"cpu": "500m", "memory": "256Mi"})
+	})
+
+	t.Run("enabled fills missing requests without overwriting explicit ones", func(t *testing.T) {
+		got, err := AggregateWithOptions(podSpec, Options{ApplyLimitsAsDefaultRequests: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertQuantityMapEqual(t, "EffectiveRequests", got.EffectiveRequests, map[string]string{"cpu": "100m", "memory": "256Mi"})
+		assertQuantityMapEqual(t, "EffectiveLimits", got.EffectiveLimits, map[string]string{"cpu": "500m", "memory": "256Mi"})
+	})
+}
+
+func TestAggregateInvalidOverheadAndPodLevelResources(t *testing.T) {
+	tests := []struct {
+		name    string
+		podSpec map[string]interface{}
+	}{
+		{
+			name: "invalid overhead quantity",
+			podSpec: map[string]interface{}{
+				"overhead": map[string]interface{}{"cpu": "not-a-qty"},
+			},
+		},
+		{
+			name: "invalid pod-level resources quantity",
+			podSpec: map[string]interface{}{
+				"resources": map[string]interface{}{
+					"requests": map[string]interface{}{"memory": "123ZZ"},
+				},
+			},
+		},
+		{
+			name: "non-map overhead",
+			podSpec: map[string]interface{}{
+				"overhead": "invalid",
+			},
+		},
+		{
+			name: "non-map pod-level resources",
+			podSpec: map[string]interface{}{
+				"resources": "invalid",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Aggregate(tc.podSpec); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
