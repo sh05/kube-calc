@@ -14,8 +14,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// ResourceValues maps resource names to formatted Kubernetes quantity strings.
-type ResourceValues map[string]string
+// QuantityValue represents a Kubernetes quantity in both human-readable and numeric forms for jq/CI use.
+type QuantityValue struct {
+	Raw        string  `json:"raw"`
+	Value      float64 `json:"value"`
+	MilliValue int64   `json:"milliValue"`
+}
+
+// ResourceValues maps resource names to structured QuantityValue entries.
+type ResourceValues map[string]QuantityValue
 
 // BreakdownReport holds per-source resource contributions for a workload Pod.
 type BreakdownReport struct {
@@ -32,19 +39,19 @@ type BreakdownReport struct {
 
 // WorkloadReport represents the aggregated resource report for a single workload.
 type WorkloadReport struct {
-	APIVersion    string                  `json:"apiVersion"`
-	Kind          string                  `json:"kind"`
-	Namespace     string                  `json:"namespace,omitempty"`
-	Name          string                  `json:"name"`
-	Replicas      int64                   `json:"replicas"`
-	PerNode       bool                    `json:"perNode,omitempty"`
-	PodRequests   ResourceValues          `json:"podRequests"`
-	PodLimits     ResourceValues          `json:"podLimits"`
-	TotalRequests ResourceValues          `json:"totalRequests"`
-	TotalLimits   ResourceValues          `json:"totalLimits"`
-	Breakdown     *BreakdownReport        `json:"breakdown,omitempty"`
-	Summary       *resource.Summary       `json:"-"`
-	Scaled        resource.ResourceTotals `json:"-"`
+	APIVersion       string                  `json:"apiVersion"`
+	Kind             string                  `json:"kind"`
+	Namespace        string                  `json:"namespace,omitempty"`
+	Name             string                  `json:"name"`
+	Replicas         int64                   `json:"replicas"`
+	PerNode          bool                    `json:"perNode,omitempty"`
+	PodRequests      ResourceValues          `json:"podRequests"`
+	PodLimits        ResourceValues          `json:"podLimits"`
+	WorkloadRequests ResourceValues          `json:"workloadRequests"`
+	WorkloadLimits   ResourceValues          `json:"workloadLimits"`
+	Breakdown        *BreakdownReport        `json:"breakdown,omitempty"`
+	Summary          *resource.Summary       `json:"-"`
+	Scaled           resource.ResourceTotals `json:"-"`
 }
 
 // TotalsReport represents the grand total across all aggregated workloads.
@@ -70,12 +77,16 @@ type FormatOptions struct {
 	MemoryUnit string
 }
 
-// QuantitiesToMap converts a map of resource.Quantity into formatted strings.
+// QuantitiesToMap converts a map of resource.Quantity into structured QuantityValue entries.
 func QuantitiesToMap(m map[string]k8sresource.Quantity) ResourceValues {
 	out := make(ResourceValues, len(m))
 	for k, v := range m {
 		q := v
-		out[k] = q.String()
+		out[k] = QuantityValue{
+			Raw:        q.String(),
+			Value:      q.AsApproximateFloat64(),
+			MilliValue: q.MilliValue(),
+		}
 	}
 	return out
 }
@@ -118,7 +129,7 @@ func FormatResourceInline(m ResourceValues) string {
 
 	parts := make([]string, len(keys))
 	for i, k := range keys {
-		parts[i] = k + "=" + m[k]
+		parts[i] = k + "=" + m[k].Raw
 	}
 	return strings.Join(parts, ", ")
 }
@@ -180,13 +191,13 @@ func formatDetail(w io.Writer, report Report) error {
 			return err
 		}
 
-		if len(wl.TotalRequests) > 0 || len(wl.TotalLimits) > 0 {
+		if len(wl.WorkloadRequests) > 0 || len(wl.WorkloadLimits) > 0 {
 			if _, err := fmt.Fprintf(w, "Workload Total (%s):\n", scaleLabel); err != nil {
 				return err
 			}
 			totalsStr := wl.Scaled.Format()
 			if totalsStr == "" {
-				totalsStr = fmt.Sprintf("  Requests: %s\n  Limits:   %s\n\n", FormatResourceInline(wl.TotalRequests), FormatResourceInline(wl.TotalLimits))
+				totalsStr = fmt.Sprintf("  Requests: %s\n  Limits:   %s\n\n", FormatResourceInline(wl.WorkloadRequests), FormatResourceInline(wl.WorkloadLimits))
 			}
 			if _, err := fmt.Fprint(w, totalsStr); err != nil {
 				return err
@@ -225,7 +236,7 @@ func workloadQuantities(wl WorkloadReport, perPod bool) (reqs, lims map[string]k
 	if len(wl.Scaled.Requests) > 0 || len(wl.Scaled.Limits) > 0 {
 		return wl.Scaled.Requests, wl.Scaled.Limits
 	}
-	return parseStringMap(wl.TotalRequests), parseStringMap(wl.TotalLimits)
+	return parseStringMap(wl.WorkloadRequests), parseStringMap(wl.WorkloadLimits)
 }
 
 func grandTotalQuantities(t *TotalsReport) (reqs, lims map[string]k8sresource.Quantity) {
@@ -238,7 +249,7 @@ func grandTotalQuantities(t *TotalsReport) (reqs, lims map[string]k8sresource.Qu
 func parseStringMap(m ResourceValues) map[string]k8sresource.Quantity {
 	out := make(map[string]k8sresource.Quantity, len(m))
 	for k, v := range m {
-		if q, err := k8sresource.ParseQuantity(v); err == nil {
+		if q, err := k8sresource.ParseQuantity(v.Raw); err == nil {
 			out[k] = q
 		}
 	}

@@ -45,7 +45,7 @@ func TestRootCommandStdinFormats(t *testing.T) {
 				if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
 					t.Fatalf("invalid JSON: %v", err)
 				}
-				if len(rep.Workloads) != 1 || rep.Workloads[0].TotalRequests["cpu"] != "750m" {
+				if len(rep.Workloads) != 1 || rep.Workloads[0].WorkloadRequests["cpu"].Raw != "750m" || rep.Workloads[0].WorkloadRequests["cpu"].MilliValue != 750 {
 					t.Errorf("unexpected report: %+v", rep)
 				}
 			case "yaml":
@@ -53,7 +53,7 @@ func TestRootCommandStdinFormats(t *testing.T) {
 				if err := yaml.Unmarshal(stdout.Bytes(), &rep); err != nil {
 					t.Fatalf("invalid YAML: %v", err)
 				}
-				if len(rep.Workloads) != 1 || rep.Workloads[0].TotalRequests["memory"] != "192Mi" {
+				if len(rep.Workloads) != 1 || rep.Workloads[0].WorkloadRequests["memory"].Raw != "192Mi" {
 					t.Errorf("unexpected report: %+v", rep)
 				}
 			}
@@ -194,10 +194,10 @@ spec:
 		if len(rep.Workloads) != 1 {
 			t.Fatalf("got %d workloads, want 1", len(rep.Workloads))
 		}
-		if got := rep.Workloads[0].PodRequests["cpu"]; got != "200m" {
+		if got := rep.Workloads[0].PodRequests["cpu"].Raw; got != "200m" {
 			t.Errorf("got PodRequests[cpu]=%q, want 200m", got)
 		}
-		if got := rep.Workloads[0].PodLimits["cpu"]; got != "200m" {
+		if got := rep.Workloads[0].PodLimits["cpu"].Raw; got != "200m" {
 			t.Errorf("got PodLimits[cpu]=%q, want 200m", got)
 		}
 	})
@@ -486,7 +486,7 @@ spec:
 		if len(rep.Workloads) != 2 {
 			t.Fatalf("got %d workloads, want 2", len(rep.Workloads))
 		}
-		if rep.GrandTotal == nil || rep.GrandTotal.Requests["cpu"] != "1250m" {
+		if rep.GrandTotal == nil || rep.GrandTotal.Requests["cpu"].Raw != "1250m" {
 			t.Fatalf("unexpected grand total: %+v", rep.GrandTotal)
 		}
 	})
@@ -511,7 +511,7 @@ spec:
 				if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
 					t.Fatalf("invalid JSON: %v", err)
 				}
-				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"] != "200m" {
+				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"].Raw != "200m" {
 					t.Errorf("unexpected JSON breakdown: %+v", rep.Workloads[1].Breakdown)
 				}
 			case "yaml":
@@ -519,7 +519,7 @@ spec:
 				if err := yaml.Unmarshal(stdout.Bytes(), &rep); err != nil {
 					t.Fatalf("invalid YAML: %v", err)
 				}
-				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"] != "200m" {
+				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"].Raw != "200m" {
 					t.Errorf("unexpected YAML breakdown: %+v", rep.Workloads[1].Breakdown)
 				}
 			}

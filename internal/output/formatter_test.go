@@ -11,35 +11,44 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+func qv(raw string) QuantityValue {
+	q := k8sresource.MustParse(raw)
+	return QuantityValue{
+		Raw:        q.String(),
+		Value:      q.AsApproximateFloat64(),
+		MilliValue: q.MilliValue(),
+	}
+}
+
 func sampleReport(includePerNode bool) Report {
 	return Report{
 		Workloads: []WorkloadReport{
 			{
-				APIVersion:    "apps/v1",
-				Kind:          "Deployment",
-				Namespace:     "default",
-				Name:          "web",
-				Replicas:      3,
-				PodRequests:   ResourceValues{"cpu": "250m", "memory": "64Mi"},
-				PodLimits:     ResourceValues{"cpu": "500m", "memory": "128Mi"},
-				TotalRequests: ResourceValues{"cpu": "750m", "memory": "192Mi"},
-				TotalLimits:   ResourceValues{"cpu": "1500m", "memory": "384Mi"},
+				APIVersion:       "apps/v1",
+				Kind:             "Deployment",
+				Namespace:        "default",
+				Name:             "web",
+				Replicas:         3,
+				PodRequests:      ResourceValues{"cpu": qv("250m"), "memory": qv("64Mi")},
+				PodLimits:        ResourceValues{"cpu": qv("500m"), "memory": qv("128Mi")},
+				WorkloadRequests: ResourceValues{"cpu": qv("750m"), "memory": qv("192Mi")},
+				WorkloadLimits:   ResourceValues{"cpu": qv("1500m"), "memory": qv("384Mi")},
 			},
 			{
-				APIVersion:    "apps/v1",
-				Kind:          "DaemonSet",
-				Name:          "agent",
-				Replicas:      1,
-				PerNode:       true,
-				PodRequests:   ResourceValues{"cpu": "100m"},
-				PodLimits:     ResourceValues{},
-				TotalRequests: ResourceValues{"cpu": "100m"},
-				TotalLimits:   ResourceValues{},
+				APIVersion:       "apps/v1",
+				Kind:             "DaemonSet",
+				Name:             "agent",
+				Replicas:         1,
+				PerNode:          true,
+				PodRequests:      ResourceValues{"cpu": qv("100m")},
+				PodLimits:        ResourceValues{},
+				WorkloadRequests: ResourceValues{"cpu": qv("100m")},
+				WorkloadLimits:   ResourceValues{},
 			},
 		},
 		GrandTotal: &TotalsReport{
-			Requests:        ResourceValues{"cpu": "850m", "memory": "192Mi"},
-			Limits:          ResourceValues{"cpu": "1500m", "memory": "384Mi"},
+			Requests:        ResourceValues{"cpu": qv("850m"), "memory": qv("192Mi")},
+			Limits:          ResourceValues{"cpu": qv("1500m"), "memory": qv("384Mi")},
 			IncludesPerNode: includePerNode,
 		},
 	}
@@ -91,10 +100,10 @@ func TestFormatReportTable(t *testing.T) {
 
 	t.Run("wide format shows OTHER when extended resources exist", func(t *testing.T) {
 		rep := sampleReport(false)
-		rep.Workloads[0].PodRequests["nvidia.com/gpu"] = "1"
-		rep.Workloads[0].PodLimits["nvidia.com/gpu"] = "1"
-		rep.Workloads[0].TotalRequests["nvidia.com/gpu"] = "3"
-		rep.Workloads[0].TotalLimits["nvidia.com/gpu"] = "3"
+		rep.Workloads[0].PodRequests["nvidia.com/gpu"] = qv("1")
+		rep.Workloads[0].PodLimits["nvidia.com/gpu"] = qv("1")
+		rep.Workloads[0].WorkloadRequests["nvidia.com/gpu"] = qv("3")
+		rep.Workloads[0].WorkloadLimits["nvidia.com/gpu"] = qv("3")
 
 		var buf bytes.Buffer
 		if err := FormatReport(&buf, rep, "wide"); err != nil {
@@ -127,6 +136,14 @@ func TestFormatReportJSONAndYAML(t *testing.T) {
 		if len(decoded.Workloads) != 2 || decoded.GrandTotal == nil {
 			t.Fatalf("unexpected decoded JSON report: %+v", decoded)
 		}
+		cpu := decoded.Workloads[0].PodRequests["cpu"]
+		if cpu.Raw != "250m" || cpu.Value != 0.25 || cpu.MilliValue != 250 {
+			t.Errorf("unexpected cpu QuantityValue: %+v", cpu)
+		}
+		mem := decoded.Workloads[0].PodLimits["memory"]
+		if mem.Raw != "128Mi" || mem.Value != 134217728 || mem.MilliValue != 134217728000 {
+			t.Errorf("unexpected mem QuantityValue: %+v", mem)
+		}
 	})
 
 	t.Run("yaml", func(t *testing.T) {
@@ -140,6 +157,9 @@ func TestFormatReportJSONAndYAML(t *testing.T) {
 		}
 		if len(decoded.Workloads) != 2 || decoded.GrandTotal == nil {
 			t.Fatalf("unexpected decoded YAML report: %+v", decoded)
+		}
+		if got := decoded.Workloads[0].WorkloadRequests["cpu"]; got.MilliValue != 750 {
+			t.Errorf("unexpected YAML workloadRequests.cpu: %+v", got)
 		}
 	})
 }
@@ -155,9 +175,13 @@ func TestQuantitiesToMapAndInline(t *testing.T) {
 	got := QuantitiesToMap(map[string]k8sresource.Quantity{
 		"memory": k8sresource.MustParse("64Mi"),
 		"cpu":    k8sresource.MustParse("250m"),
+		"gpu":    k8sresource.MustParse("1"),
 	})
-	if inline := FormatResourceInline(got); inline != "cpu=250m, memory=64Mi" {
-		t.Errorf("got %q, want %q", inline, "cpu=250m, memory=64Mi")
+	if got["gpu"].Raw != "1" || got["gpu"].Value != 1 || got["gpu"].MilliValue != 1000 {
+		t.Errorf("unexpected gpu QuantityValue: %+v", got["gpu"])
+	}
+	if inline := FormatResourceInline(got); inline != "cpu=250m, gpu=1, memory=64Mi" {
+		t.Errorf("got %q, want %q", inline, "cpu=250m, gpu=1, memory=64Mi")
 	}
 	if empty := FormatResourceInline(nil); empty != "-" {
 		t.Errorf("got %q, want %q", empty, "-")
@@ -198,18 +222,18 @@ func TestFormatReportDetail(t *testing.T) {
 	rep := Report{
 		Workloads: []WorkloadReport{
 			{
-				APIVersion:    "apps/v1",
-				Kind:          "Deployment",
-				Namespace:     "prod",
-				Name:          "api",
-				Replicas:      2,
-				PodRequests:   QuantitiesToMap(summary.EffectiveRequests),
-				PodLimits:     QuantitiesToMap(summary.EffectiveLimits),
-				TotalRequests: QuantitiesToMap(scaled.Requests),
-				TotalLimits:   QuantitiesToMap(scaled.Limits),
-				Breakdown:     BuildBreakdown(summary),
-				Summary:       summary,
-				Scaled:        scaled,
+				APIVersion:       "apps/v1",
+				Kind:             "Deployment",
+				Namespace:        "prod",
+				Name:             "api",
+				Replicas:         2,
+				PodRequests:      QuantitiesToMap(summary.EffectiveRequests),
+				PodLimits:        QuantitiesToMap(summary.EffectiveLimits),
+				WorkloadRequests: QuantitiesToMap(scaled.Requests),
+				WorkloadLimits:   QuantitiesToMap(scaled.Limits),
+				Breakdown:        BuildBreakdown(summary),
+				Summary:          summary,
+				Scaled:           scaled,
 			},
 		},
 		GrandTotal: &TotalsReport{
@@ -252,7 +276,7 @@ func TestFormatReportDetail(t *testing.T) {
 			t.Fatalf("invalid JSON: %v", err)
 		}
 		bd := decoded.Workloads[0].Breakdown
-		if bd == nil || bd.SidecarRequests["cpu"] != "100m" || bd.Overhead["cpu"] != "50m" {
+		if bd == nil || bd.SidecarRequests["cpu"].Raw != "100m" || bd.Overhead["cpu"].MilliValue != 50 {
 			t.Fatalf("unexpected breakdown: %+v", bd)
 		}
 	})
@@ -267,7 +291,7 @@ func TestFormatReportDetail(t *testing.T) {
 			t.Fatalf("invalid YAML: %v", err)
 		}
 		bd := decoded.Workloads[0].Breakdown
-		if bd == nil || bd.InitMaxRequests["cpu"] != "500m" {
+		if bd == nil || bd.InitMaxRequests["cpu"].Raw != "500m" {
 			t.Fatalf("unexpected breakdown: %+v", bd)
 		}
 	})

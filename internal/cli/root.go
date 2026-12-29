@@ -254,19 +254,19 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 		}
 
 		report.Workloads = append(report.Workloads, output.WorkloadReport{
-			APIVersion:    obj.GetAPIVersion(),
-			Kind:          obj.GetKind(),
-			Namespace:     obj.GetNamespace(),
-			Name:          obj.GetName(),
-			Replicas:      rep.Count,
-			PerNode:       rep.PerNode,
-			PodRequests:   output.QuantitiesToMap(summary.EffectiveRequests),
-			PodLimits:     output.QuantitiesToMap(summary.EffectiveLimits),
-			TotalRequests: output.QuantitiesToMap(scaled.Requests),
-			TotalLimits:   output.QuantitiesToMap(scaled.Limits),
-			Breakdown:     breakdown,
-			Summary:       summary,
-			Scaled:        scaled,
+			APIVersion:       obj.GetAPIVersion(),
+			Kind:             obj.GetKind(),
+			Namespace:        obj.GetNamespace(),
+			Name:             obj.GetName(),
+			Replicas:         rep.Count,
+			PerNode:          rep.PerNode,
+			PodRequests:      output.QuantitiesToMap(summary.EffectiveRequests),
+			PodLimits:        output.QuantitiesToMap(summary.EffectiveLimits),
+			WorkloadRequests: output.QuantitiesToMap(scaled.Requests),
+			WorkloadLimits:   output.QuantitiesToMap(scaled.Limits),
+			Breakdown:        breakdown,
+			Summary:          summary,
+			Scaled:           scaled,
 		})
 	}
 
