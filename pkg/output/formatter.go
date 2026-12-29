@@ -17,32 +17,54 @@ import (
 // ResourceValues maps resource names to formatted Kubernetes quantity strings.
 type ResourceValues map[string]string
 
+// BreakdownReport holds per-source resource contributions for a workload Pod.
+type BreakdownReport struct {
+	ContainerRequests ResourceValues `json:"containerRequests,omitempty"`
+	ContainerLimits   ResourceValues `json:"containerLimits,omitempty"`
+	InitMaxRequests   ResourceValues `json:"initMaxRequests,omitempty"`
+	InitMaxLimits     ResourceValues `json:"initMaxLimits,omitempty"`
+	SidecarRequests   ResourceValues `json:"sidecarRequests,omitempty"`
+	SidecarLimits     ResourceValues `json:"sidecarLimits,omitempty"`
+	PodLevelRequests  ResourceValues `json:"podLevelRequests,omitempty"`
+	PodLevelLimits    ResourceValues `json:"podLevelLimits,omitempty"`
+	Overhead          ResourceValues `json:"overhead,omitempty"`
+}
+
 // WorkloadReport represents the aggregated resource report for a single workload.
 type WorkloadReport struct {
-	APIVersion    string            `json:"apiVersion"`
-	Kind          string            `json:"kind"`
-	Namespace     string            `json:"namespace,omitempty"`
-	Name          string            `json:"name"`
-	Replicas      int64             `json:"replicas"`
-	PerNode       bool              `json:"perNode,omitempty"`
-	PodRequests   ResourceValues    `json:"podRequests"`
-	PodLimits     ResourceValues    `json:"podLimits"`
-	TotalRequests ResourceValues    `json:"totalRequests"`
-	TotalLimits   ResourceValues    `json:"totalLimits"`
-	Summary       *resource.Summary `json:"-"`
+	APIVersion    string                  `json:"apiVersion"`
+	Kind          string                  `json:"kind"`
+	Namespace     string                  `json:"namespace,omitempty"`
+	Name          string                  `json:"name"`
+	Replicas      int64                   `json:"replicas"`
+	PerNode       bool                    `json:"perNode,omitempty"`
+	PodRequests   ResourceValues          `json:"podRequests"`
+	PodLimits     ResourceValues          `json:"podLimits"`
+	TotalRequests ResourceValues          `json:"totalRequests"`
+	TotalLimits   ResourceValues          `json:"totalLimits"`
+	Breakdown     *BreakdownReport        `json:"breakdown,omitempty"`
+	Summary       *resource.Summary       `json:"-"`
+	Scaled        resource.ResourceTotals `json:"-"`
 }
 
 // TotalsReport represents the grand total across all aggregated workloads.
 type TotalsReport struct {
-	Requests        ResourceValues `json:"requests"`
-	Limits          ResourceValues `json:"limits"`
-	IncludesPerNode bool           `json:"includesPerNode,omitempty"`
+	Requests        ResourceValues          `json:"requests"`
+	Limits          ResourceValues          `json:"limits"`
+	IncludesPerNode bool                    `json:"includesPerNode,omitempty"`
+	Totals          resource.ResourceTotals `json:"-"`
 }
 
 // Report is the top-level structured output payload.
 type Report struct {
 	Workloads  []WorkloadReport `json:"workloads"`
 	GrandTotal *TotalsReport    `json:"grandTotal,omitempty"`
+}
+
+// FormatOptions configures report rendering.
+type FormatOptions struct {
+	Format string
+	Detail bool
 }
 
 // QuantitiesToMap converts a map of resource.Quantity into formatted strings.
@@ -53,6 +75,31 @@ func QuantitiesToMap(m map[string]k8sresource.Quantity) ResourceValues {
 		out[k] = q.String()
 	}
 	return out
+}
+
+func optionalQuantitiesToMap(m map[string]k8sresource.Quantity) ResourceValues {
+	if len(m) == 0 {
+		return nil
+	}
+	return QuantitiesToMap(m)
+}
+
+// BuildBreakdown converts a Summary into a BreakdownReport, omitting empty maps.
+func BuildBreakdown(s *resource.Summary) *BreakdownReport {
+	if s == nil {
+		return nil
+	}
+	return &BreakdownReport{
+		ContainerRequests: optionalQuantitiesToMap(s.TotalRequests),
+		ContainerLimits:   optionalQuantitiesToMap(s.TotalLimits),
+		InitMaxRequests:   optionalQuantitiesToMap(s.InitMaxRequests),
+		InitMaxLimits:     optionalQuantitiesToMap(s.InitMaxLimits),
+		SidecarRequests:   optionalQuantitiesToMap(s.SidecarRequests),
+		SidecarLimits:     optionalQuantitiesToMap(s.SidecarLimits),
+		PodLevelRequests:  optionalQuantitiesToMap(s.PodLevelRequests),
+		PodLevelLimits:    optionalQuantitiesToMap(s.PodLevelLimits),
+		Overhead:          optionalQuantitiesToMap(s.Overhead),
+	}
 }
 
 // FormatResourceInline renders resource values sorted by key as "cpu=250m, memory=64Mi", or "-" when empty.
@@ -75,8 +122,16 @@ func FormatResourceInline(m ResourceValues) string {
 
 // FormatReport writes report to w in table, json, or yaml format.
 func FormatReport(w io.Writer, report Report, format string) error {
-	switch format {
+	return FormatReportWithOptions(w, report, FormatOptions{Format: format})
+}
+
+// FormatReportWithOptions writes report to w using opts.
+func FormatReportWithOptions(w io.Writer, report Report, opts FormatOptions) error {
+	switch opts.Format {
 	case "", "table":
+		if opts.Detail {
+			return formatDetail(w, report)
+		}
 		return formatTable(w, report)
 	case "json":
 		enc := json.NewEncoder(w)
@@ -90,8 +145,69 @@ func FormatReport(w io.Writer, report Report, format string) error {
 		_, err = w.Write(data)
 		return err
 	default:
-		return fmt.Errorf("unsupported output format %q: must be one of table, json, yaml", format)
+		return fmt.Errorf("unsupported output format %q: must be one of table, json, yaml", opts.Format)
 	}
+}
+
+func formatDetail(w io.Writer, report Report) error {
+	for _, wl := range report.Workloads {
+		label := fmt.Sprintf("%s/%s", wl.Kind, wl.Name)
+		if wl.Namespace != "" {
+			label = fmt.Sprintf("%s/%s", wl.Namespace, label)
+		}
+		scaleLabel := fmt.Sprintf("replicas=%d", wl.Replicas)
+		if wl.PerNode {
+			scaleLabel = "per-node"
+		}
+		if _, err := fmt.Fprintf(w, "%s (%s):\n", label, scaleLabel); err != nil {
+			return err
+		}
+
+		body := ""
+		if wl.Summary != nil {
+			body = wl.Summary.Format()
+		}
+		if body == "" {
+			if _, err := fmt.Fprint(w, "  (no resources specified)\n\n"); err != nil {
+				return err
+			}
+		} else if _, err := fmt.Fprint(w, body); err != nil {
+			return err
+		}
+
+		if len(wl.TotalRequests) > 0 || len(wl.TotalLimits) > 0 {
+			if _, err := fmt.Fprintf(w, "Workload Total (%s):\n", scaleLabel); err != nil {
+				return err
+			}
+			totalsStr := wl.Scaled.Format()
+			if totalsStr == "" {
+				totalsStr = fmt.Sprintf("  Requests: %s\n  Limits:   %s\n\n", FormatResourceInline(wl.TotalRequests), FormatResourceInline(wl.TotalLimits))
+			}
+			if _, err := fmt.Fprint(w, totalsStr); err != nil {
+				return err
+			}
+		}
+	}
+
+	if report.GrandTotal != nil {
+		if _, err := fmt.Fprintln(w, "Grand Total:"); err != nil {
+			return err
+		}
+		totalsStr := report.GrandTotal.Totals.Format()
+		if totalsStr == "" {
+			totalsStr = "  (no resources specified)\n\n"
+		}
+		if _, err := fmt.Fprint(w, totalsStr); err != nil {
+			return err
+		}
+		if report.GrandTotal.IncludesPerNode {
+			if _, err := fmt.Fprintln(w, "Note: Grand Total counts DaemonSet workloads as 1 pod (per-node)."); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func formatTable(w io.Writer, report Report) error {

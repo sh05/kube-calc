@@ -315,3 +315,196 @@ spec:
 		}
 	})
 }
+
+func TestRootCommandDetailSortAndFilter(t *testing.T) {
+	multi := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: small
+  namespace: prod
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+      - name: app
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "256Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: big
+  namespace: prod
+spec:
+  replicas: 1
+  template:
+    spec:
+      initContainers:
+      - name: envoy
+        restartPolicy: Always
+        resources:
+          requests:
+            cpu: "200m"
+      containers:
+      - name: app
+        resources:
+          requests:
+            cpu: "800m"
+            memory: "512Mi"
+          limits:
+            cpu: "2"
+            memory: "1Gi"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: medium
+  namespace: staging
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+      - name: db
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "2Gi"
+          limits:
+            memory: "4Gi"
+`
+
+	t.Run("sort-by cpu-requests orders numerically descending", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout bytes.Buffer
+		cmd.SetIn(strings.NewReader(multi))
+		cmd.SetOut(&stdout)
+		cmd.SetArgs([]string{"--sort-by", "cpu-requests", "-o", "json"})
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		var rep output.Report
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		want := []string{"big", "medium", "small"}
+		for i, name := range want {
+			if rep.Workloads[i].Name != name {
+				t.Errorf("workloads[%d]: got %q, want %q", i, rep.Workloads[i].Name, name)
+			}
+		}
+	})
+
+	t.Run("sort-by memory-limits and name", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout bytes.Buffer
+		cmd.SetIn(strings.NewReader(multi))
+		cmd.SetOut(&stdout)
+		cmd.SetArgs([]string{"--sort-by", "memory-limits", "-o", "json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		var rep output.Report
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		want := []string{"medium", "big", "small"}
+		for i, name := range want {
+			if rep.Workloads[i].Name != name {
+				t.Errorf("memory-limits[%d]: got %q, want %q", i, rep.Workloads[i].Name, name)
+			}
+		}
+
+		cmdName := NewRootCommand()
+		var outName bytes.Buffer
+		cmdName.SetIn(strings.NewReader(multi))
+		cmdName.SetOut(&outName)
+		cmdName.SetArgs([]string{"--sort-by", "name", "-o", "json"})
+		if err := cmdName.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		var repName output.Report
+		if err := json.Unmarshal(outName.Bytes(), &repName); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		wantName := []string{"big", "small", "medium"}
+		for i, name := range wantName {
+			if repName.Workloads[i].Name != name {
+				t.Errorf("name[%d]: got %q, want %q", i, repName.Workloads[i].Name, name)
+			}
+		}
+	})
+
+	t.Run("invalid sort-by errors", func(t *testing.T) {
+		cmd := NewRootCommand()
+		cmd.SetIn(strings.NewReader(multi))
+		cmd.SetArgs([]string{"--sort-by", "bogus"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for invalid --sort-by")
+		}
+	})
+
+	t.Run("namespace and kind filters apply before total", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout bytes.Buffer
+		cmd.SetIn(strings.NewReader(multi))
+		cmd.SetOut(&stdout)
+		cmd.SetArgs([]string{"-n", "prod", "--kind", "deployment", "--total", "-o", "json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		var rep output.Report
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if len(rep.Workloads) != 2 {
+			t.Fatalf("got %d workloads, want 2", len(rep.Workloads))
+		}
+		if rep.GrandTotal == nil || rep.GrandTotal.Requests["cpu"] != "1250m" {
+			t.Fatalf("unexpected grand total: %+v", rep.GrandTotal)
+		}
+	})
+
+	t.Run("detail flag renders breakdown in table, json, and yaml", func(t *testing.T) {
+		for _, format := range []string{"table", "json", "yaml"} {
+			cmd := NewRootCommand()
+			var stdout bytes.Buffer
+			cmd.SetIn(strings.NewReader(multi))
+			cmd.SetOut(&stdout)
+			cmd.SetArgs([]string{"-n", "prod", "--detail", "-o", format})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute(%s) failed: %v", format, err)
+			}
+			switch format {
+			case "table":
+				if !strings.Contains(stdout.String(), "Sidecar Requests: 200m") {
+					t.Errorf("detail table missing sidecar line:\n%s", stdout.String())
+				}
+			case "json":
+				var rep output.Report
+				if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+					t.Fatalf("invalid JSON: %v", err)
+				}
+				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"] != "200m" {
+					t.Errorf("unexpected JSON breakdown: %+v", rep.Workloads[1].Breakdown)
+				}
+			case "yaml":
+				var rep output.Report
+				if err := yaml.Unmarshal(stdout.Bytes(), &rep); err != nil {
+					t.Fatalf("invalid YAML: %v", err)
+				}
+				if rep.Workloads[1].Breakdown == nil || rep.Workloads[1].Breakdown.SidecarRequests["cpu"] != "200m" {
+					t.Errorf("unexpected YAML breakdown: %+v", rep.Workloads[1].Breakdown)
+				}
+			}
+		}
+	})
+}

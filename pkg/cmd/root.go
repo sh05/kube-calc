@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/manifest"
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/output"
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
 	"github.com/spf13/cobra"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 )
 
 // Version is set at build time via -ldflags.
@@ -21,6 +24,10 @@ type rootOptions struct {
 	recursive                 bool
 	configPath                string
 	outputFormat              string
+	detail                    bool
+	namespace                 string
+	kind                      string
+	sortBy                    string
 	strict                    bool
 	showTotal                 bool
 	defaultRequestsFromLimits bool
@@ -55,6 +62,10 @@ func NewRootCommandWithTTY(isTTY func(io.Reader) bool) *cobra.Command {
 	flags.BoolVarP(&opts.recursive, "recursive", "R", false, "recurse into directories specified with -f/--filename")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "path to custom resource config file")
 	flags.StringVarP(&opts.outputFormat, "output", "o", "table", "output format: table, json, yaml")
+	flags.BoolVar(&opts.detail, "detail", false, "show detailed resource breakdown (initContainers, sidecars, containers, pod-level, overhead)")
+	flags.StringVarP(&opts.namespace, "namespace", "n", "", "filter workloads by metadata.namespace")
+	flags.StringVar(&opts.kind, "kind", "", "filter workloads by resource Kind (case-insensitive)")
+	flags.StringVar(&opts.sortBy, "sort-by", "", "sort workloads by: name, cpu-requests, memory-requests, cpu-limits, memory-limits")
 	flags.BoolVar(&opts.strict, "strict", false, "return an error on unsupported resource kinds instead of skipping")
 	flags.BoolVar(&opts.showTotal, "total", false, "include grand total across all aggregated workloads")
 	flags.BoolVar(&opts.defaultRequestsFromLimits, "default-requests-from-limits", false, "default missing container requests to limits")
@@ -75,7 +86,72 @@ func defaultIsTTY(r io.Reader) bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
+func validateSortBy(sortBy string) error {
+	switch sortBy {
+	case "", "name", "cpu-requests", "memory-requests", "cpu-limits", "memory-limits":
+		return nil
+	default:
+		return fmt.Errorf("unsupported --sort-by value %q: must be one of name, cpu-requests, memory-requests, cpu-limits, memory-limits", sortBy)
+	}
+}
+
+func sortWorkloads(workloads []output.WorkloadReport, sortBy string) {
+	if sortBy == "" {
+		return
+	}
+
+	compareName := func(a, b output.WorkloadReport) int {
+		if a.Namespace != b.Namespace {
+			return strings.Compare(a.Namespace, b.Namespace)
+		}
+		if a.Kind != b.Kind {
+			return strings.Compare(a.Kind, b.Kind)
+		}
+		return strings.Compare(a.Name, b.Name)
+	}
+
+	quantityFor := func(wl output.WorkloadReport, key string, isLimit bool) k8sresource.Quantity {
+		m := wl.Scaled.Requests
+		if isLimit {
+			m = wl.Scaled.Limits
+		}
+		q, ok := m[key]
+		if !ok {
+			return k8sresource.Quantity{}
+		}
+		return q
+	}
+
+	sort.SliceStable(workloads, func(i, j int) bool {
+		a, b := workloads[i], workloads[j]
+		var cmp int
+		switch sortBy {
+		case "name":
+			return compareName(a, b) < 0
+		case "cpu-requests":
+			qa, qb := quantityFor(a, "cpu", false), quantityFor(b, "cpu", false)
+			cmp = qb.Cmp(qa)
+		case "memory-requests":
+			qa, qb := quantityFor(a, "memory", false), quantityFor(b, "memory", false)
+			cmp = qb.Cmp(qa)
+		case "cpu-limits":
+			qa, qb := quantityFor(a, "cpu", true), quantityFor(b, "cpu", true)
+			cmp = qb.Cmp(qa)
+		case "memory-limits":
+			qa, qb := quantityFor(a, "memory", true), quantityFor(b, "memory", true)
+			cmp = qb.Cmp(qa)
+		}
+		if cmp != 0 {
+			return cmp < 0
+		}
+		return compareName(a, b) < 0
+	})
+}
+
 func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) error {
+	if err := validateSortBy(opts.sortBy); err != nil {
+		return err
+	}
 	if len(opts.filenames) == 0 && isTTY(cmd.InOrStdin()) {
 		return errors.New("no input provided: pipe manifests to stdin or specify -f/--filename")
 	}
@@ -113,6 +189,13 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 	)
 
 	for _, obj := range objs {
+		if opts.namespace != "" && obj.GetNamespace() != opts.namespace {
+			continue
+		}
+		if opts.kind != "" && !strings.EqualFold(obj.GetKind(), opts.kind) {
+			continue
+		}
+
 		podSpec, err := extractor.ExtractPodSpec(obj)
 		if err != nil {
 			if errors.Is(err, manifest.ErrUnsupportedKind) && !opts.strict {
@@ -138,6 +221,11 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 			includesPerNode = true
 		}
 
+		var breakdown *output.BreakdownReport
+		if opts.detail {
+			breakdown = output.BuildBreakdown(summary)
+		}
+
 		report.Workloads = append(report.Workloads, output.WorkloadReport{
 			APIVersion:    obj.GetAPIVersion(),
 			Kind:          obj.GetKind(),
@@ -149,9 +237,13 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 			PodLimits:     output.QuantitiesToMap(summary.EffectiveLimits),
 			TotalRequests: output.QuantitiesToMap(scaled.Requests),
 			TotalLimits:   output.QuantitiesToMap(scaled.Limits),
+			Breakdown:     breakdown,
 			Summary:       summary,
+			Scaled:        scaled,
 		})
 	}
+
+	sortWorkloads(report.Workloads, opts.sortBy)
 
 	if opts.showTotal {
 		grand := resource.SumTotals(allTotals...)
@@ -159,8 +251,12 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 			Requests:        output.QuantitiesToMap(grand.Requests),
 			Limits:          output.QuantitiesToMap(grand.Limits),
 			IncludesPerNode: includesPerNode,
+			Totals:          grand,
 		}
 	}
 
-	return output.FormatReport(cmd.OutOrStdout(), report, opts.outputFormat)
+	return output.FormatReportWithOptions(cmd.OutOrStdout(), report, output.FormatOptions{
+		Format: opts.outputFormat,
+		Detail: opts.detail,
+	})
 }
