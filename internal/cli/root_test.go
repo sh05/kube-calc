@@ -281,7 +281,7 @@ spec:
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	t.Run("non-strict skips non-K8s YAML files", func(t *testing.T) {
+	t.Run("non-strict skips non-K8s YAML files with quiet summary by default", func(t *testing.T) {
 		cmd := NewRootCommand()
 		var stdout, stderr bytes.Buffer
 		cmd.SetOut(&stdout)
@@ -298,8 +298,26 @@ spec:
 		if len(rep.Workloads) != 1 || rep.Workloads[0].Name != "web" {
 			t.Fatalf("unexpected workloads: %+v", rep.Workloads)
 		}
+		if !strings.Contains(stderr.String(), "Skipped 2 non-workload document(s)") {
+			t.Errorf("expected quiet skip summary on stderr, got:\n%s", stderr.String())
+		}
+		if strings.Contains(stderr.String(), "values.yaml") {
+			t.Errorf("did not expect per-file skip line without -v, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("verbose prints per-file skip reasons", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"-f", tmp, "-v", "-o", "json"})
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
 		if !strings.Contains(stderr.String(), "values.yaml") || !strings.Contains(stderr.String(), "cr-list.yaml") {
-			t.Errorf("expected skip notices for values.yaml and cr-list.yaml, got:\n%s", stderr.String())
+			t.Errorf("expected skip notices for values.yaml and cr-list.yaml with -v, got:\n%s", stderr.String())
 		}
 	})
 

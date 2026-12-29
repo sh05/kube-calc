@@ -25,10 +25,14 @@ type rootOptions struct {
 	configPath                string
 	outputFormat              string
 	detail                    bool
+	perPod                    bool
+	cpuUnit                   string
+	memoryUnit                string
 	namespace                 string
 	kind                      string
 	sortBy                    string
 	strict                    bool
+	verbose                   bool
 	showTotal                 bool
 	defaultRequestsFromLimits bool
 	excludeOverhead           bool
@@ -71,12 +75,16 @@ func NewRootCommandWithOptions(use string, isTTY func(io.Reader) bool) *cobra.Co
 	flags.StringSliceVarP(&opts.filenames, "filename", "f", nil, "manifest files, directories, or '-' for stdin")
 	flags.BoolVarP(&opts.recursive, "recursive", "R", false, "recurse into directories specified with -f/--filename")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "path to custom resource config file")
-	flags.StringVarP(&opts.outputFormat, "output", "o", "table", "output format: table, json, yaml")
+	flags.StringVarP(&opts.outputFormat, "output", "o", "table", "output format: table, wide, json, yaml")
 	flags.BoolVar(&opts.detail, "detail", false, "show detailed resource breakdown (initContainers, sidecars, containers, pod-level, overhead)")
+	flags.BoolVar(&opts.perPod, "per-pod", false, "display per-pod effective resources instead of replica-scaled workload totals in table output")
+	flags.StringVar(&opts.cpuUnit, "cpu-unit", "raw", "CPU unit for table output: raw, auto, milli, core")
+	flags.StringVar(&opts.memoryUnit, "memory-unit", "raw", "memory unit for table output: raw, auto, Mi, Gi, bytes")
 	flags.StringVarP(&opts.namespace, "namespace", "n", "", "filter workloads by metadata.namespace")
 	flags.StringVar(&opts.kind, "kind", "", "filter workloads by resource Kind (case-insensitive)")
 	flags.StringVar(&opts.sortBy, "sort-by", "", "sort workloads by: name, cpu-requests, memory-requests, cpu-limits, memory-limits")
 	flags.BoolVar(&opts.strict, "strict", false, "return an error on unsupported resource kinds instead of skipping")
+	flags.BoolVarP(&opts.verbose, "verbose", "v", false, "print per-object skip reasons to stderr")
 	flags.BoolVar(&opts.showTotal, "total", false, "include grand total across all aggregated workloads")
 	flags.BoolVar(&opts.defaultRequestsFromLimits, "default-requests-from-limits", false, "default missing container requests to limits")
 	flags.BoolVar(&opts.excludeOverhead, "exclude-overhead", false, "exclude pod spec.overhead from effective resources")
@@ -162,6 +170,12 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 	if err := validateSortBy(opts.sortBy); err != nil {
 		return err
 	}
+	if err := output.ValidateCPUUnit(opts.cpuUnit); err != nil {
+		return err
+	}
+	if err := output.ValidateMemoryUnit(opts.memoryUnit); err != nil {
+		return err
+	}
 	if len(opts.filenames) == 0 && isTTY(cmd.InOrStdin()) {
 		return errors.New("no input provided: pipe manifests to stdin or specify -f/--filename")
 	}
@@ -179,7 +193,7 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 		return err
 	}
 
-	objs, err := LoadManifestFilesWithOptions(opts.filenames, opts.recursive, cmd.InOrStdin(), opts.strict, cmd.ErrOrStderr())
+	objs, skipped, err := LoadManifestFilesWithStats(opts.filenames, opts.recursive, cmd.InOrStdin(), opts.strict, opts.verbose, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -209,7 +223,10 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 		podSpec, err := extractor.ExtractPodSpec(obj)
 		if err != nil {
 			if errors.Is(err, manifest.ErrUnsupportedKind) && !opts.strict {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Skipping %s/%s: %v\n", obj.GetKind(), obj.GetName(), err)
+				skipped++
+				if opts.verbose {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Skipping %s/%s: %v\n", obj.GetKind(), obj.GetName(), err)
+				}
 				continue
 			}
 			return fmt.Errorf("failed to extract PodSpec for %s/%s: %w", obj.GetKind(), obj.GetName(), err)
@@ -265,8 +282,18 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 		}
 	}
 
-	return output.FormatReportWithOptions(cmd.OutOrStdout(), report, output.FormatOptions{
-		Format: opts.outputFormat,
-		Detail: opts.detail,
-	})
+	if err := output.FormatReportWithOptions(cmd.OutOrStdout(), report, output.FormatOptions{
+		Format:     opts.outputFormat,
+		Detail:     opts.detail,
+		PerPod:     opts.perPod,
+		CPUUnit:    opts.cpuUnit,
+		MemoryUnit: opts.memoryUnit,
+	}); err != nil {
+		return err
+	}
+
+	if !opts.strict && !opts.verbose && skipped > 0 {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Skipped %d non-workload document(s) (use -v/--verbose for details)\n", skipped)
+	}
+	return nil
 }
