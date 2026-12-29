@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -52,31 +53,60 @@ func processContainers(podSpec map[string]interface{}, field string, s *Summary,
 		return nil
 	}
 
-	for _, c := range containers {
+	for i, c := range containers {
 		container, ok := c.(map[string]interface{})
 		if !ok {
 			continue
 		}
 
-		res, _ := container["resources"].(map[string]interface{})
-		processResource(res, "requests", s, isInit, updateMax, sumValues)
-		processResource(res, "limits", s, isInit, updateMax, sumValues)
+		name, _ := container["name"].(string)
+		if name == "" {
+			name = fmt.Sprintf("%s[%d]", field, i)
+		}
+
+		rawRes, exists := container["resources"]
+		if !exists || rawRes == nil {
+			continue
+		}
+
+		res, ok := rawRes.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("container %q: resources must be a map", name)
+		}
+
+		if err := processResource(name, res, "requests", s, isInit, updateMax, sumValues); err != nil {
+			return err
+		}
+		if err := processResource(name, res, "limits", s, isInit, updateMax, sumValues); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func processResource(res map[string]interface{}, rt string, s *Summary, isInit bool,
+func processResource(containerName string, res map[string]interface{}, rt string, s *Summary, isInit bool,
 	initFn func(dest, src map[string]resource.Quantity),
 	mainFn func(dest, src map[string]resource.Quantity),
-) {
-	resources, _ := res[rt].(map[string]interface{})
-	qtyMap := make(map[string]resource.Quantity)
+) error {
+	raw, exists := res[rt]
+	if !exists || raw == nil {
+		return nil
+	}
+
+	resources, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("container %q: %s must be a map", containerName, rt)
+	}
+
+	qtyMap := make(map[string]resource.Quantity, len(resources))
 
 	for k, v := range resources {
-		qty, err := resource.ParseQuantity(fmt.Sprintf("%v", v))
-		if err == nil {
-			qtyMap[k] = qty
+		valStr := fmt.Sprintf("%v", v)
+		qty, err := resource.ParseQuantity(valStr)
+		if err != nil {
+			return fmt.Errorf("container %q: invalid %s.%s quantity %q: %w", containerName, rt, k, valStr, err)
 		}
+		qtyMap[k] = qty
 	}
 
 	if isInit {
@@ -84,6 +114,7 @@ func processResource(res map[string]interface{}, rt string, s *Summary, isInit b
 	} else {
 		mainFn(getTargetMap(rt, s, false), qtyMap)
 	}
+	return nil
 }
 
 func getTargetMap(rt string, s *Summary, isInit bool) map[string]resource.Quantity {
@@ -102,7 +133,7 @@ func getTargetMap(rt string, s *Summary, isInit bool) map[string]resource.Quanti
 func updateMax(dest, src map[string]resource.Quantity) {
 	for k, v := range src {
 		if current, exists := dest[k]; !exists || v.Cmp(current) > 0 {
-			dest[k] = v
+			dest[k] = v.DeepCopy()
 		}
 	}
 }
@@ -110,53 +141,85 @@ func updateMax(dest, src map[string]resource.Quantity) {
 func sumValues(dest, src map[string]resource.Quantity) {
 	for k, v := range src {
 		if current, exists := dest[k]; exists {
-			current.Add(v)
-			dest[k] = current
+			next := current.DeepCopy()
+			next.Add(v)
+			dest[k] = next
 		} else {
-			dest[k] = v
+			dest[k] = v.DeepCopy()
 		}
 	}
 }
 
 func calculateEffective(s *Summary) {
-	for res, qty := range s.InitMaxRequests {
-		if total, exists := s.TotalRequests[res]; exists && total.Cmp(qty) > 0 {
-			s.EffectiveRequests[res] = total
-		} else {
-			s.EffectiveRequests[res] = qty
-		}
+	mergeEffective(s.InitMaxRequests, s.TotalRequests, s.EffectiveRequests)
+	mergeEffective(s.InitMaxLimits, s.TotalLimits, s.EffectiveLimits)
+}
+
+func mergeEffective(initMax, total, dest map[string]resource.Quantity) {
+	keys := make(map[string]struct{}, len(initMax)+len(total))
+	for k := range initMax {
+		keys[k] = struct{}{}
+	}
+	for k := range total {
+		keys[k] = struct{}{}
 	}
 
-	for res, qty := range s.InitMaxLimits {
-		if total, exists := s.TotalLimits[res]; exists && total.Cmp(qty) > 0 {
-			s.EffectiveLimits[res] = total
-		} else {
-			s.EffectiveLimits[res] = qty
+	for k := range keys {
+		initQty, hasInit := initMax[k]
+		totalQty, hasTotal := total[k]
+		switch {
+		case hasInit && hasTotal:
+			if totalQty.Cmp(initQty) > 0 {
+				dest[k] = totalQty.DeepCopy()
+			} else {
+				dest[k] = initQty.DeepCopy()
+			}
+		case hasInit:
+			dest[k] = initQty.DeepCopy()
+		default:
+			dest[k] = totalQty.DeepCopy()
 		}
 	}
 }
 
-func (s *Summary) Format() string {
-	var result string
-	resources := make([]string, 0, len(s.EffectiveRequests))
+func formatQuantity(m map[string]resource.Quantity, key string) string {
+	q, ok := m[key]
+	if !ok {
+		return "0"
+	}
+	return q.String()
+}
 
+func (s *Summary) Format() string {
+	var b strings.Builder
+	keySet := make(map[string]struct{}, len(s.EffectiveRequests)+len(s.EffectiveLimits))
 	for k := range s.EffectiveRequests {
+		keySet[k] = struct{}{}
+	}
+	for k := range s.EffectiveLimits {
+		keySet[k] = struct{}{}
+	}
+
+	resources := make([]string, 0, len(keySet))
+	for k := range keySet {
 		resources = append(resources, k)
 	}
 	sort.Strings(resources)
 
 	for _, res := range resources {
-		result += fmt.Sprintf("%s:\n", res)
-		result += fmt.Sprintf("  InitMax Requests: %s\n", s.InitMaxRequests[res])
-		result += fmt.Sprintf("  Total Requests:   %s\n", s.TotalRequests[res])
-		result += fmt.Sprintf("  Effective Request: %s\n", s.EffectiveRequests[res])
-
-		if lim, exists := s.EffectiveLimits[res]; exists {
-			result += fmt.Sprintf("  InitMax Limits:   %s\n", s.InitMaxLimits[res])
-			result += fmt.Sprintf("  Total Limits:     %s\n", s.TotalLimits[res])
-			result += fmt.Sprintf("  Effective Limit:  %s\n", lim)
+		fmt.Fprintf(&b, "%s:\n", res)
+		if _, exists := s.EffectiveRequests[res]; exists {
+			fmt.Fprintf(&b, "  InitMax Requests: %s\n", formatQuantity(s.InitMaxRequests, res))
+			fmt.Fprintf(&b, "  Total Requests:   %s\n", formatQuantity(s.TotalRequests, res))
+			fmt.Fprintf(&b, "  Effective Request: %s\n", formatQuantity(s.EffectiveRequests, res))
 		}
-		result += "\n"
+
+		if _, exists := s.EffectiveLimits[res]; exists {
+			fmt.Fprintf(&b, "  InitMax Limits:   %s\n", formatQuantity(s.InitMaxLimits, res))
+			fmt.Fprintf(&b, "  Total Limits:     %s\n", formatQuantity(s.TotalLimits, res))
+			fmt.Fprintf(&b, "  Effective Limit:  %s\n", formatQuantity(s.EffectiveLimits, res))
+		}
+		b.WriteString("\n")
 	}
-	return result
+	return b.String()
 }
