@@ -1,23 +1,34 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestDecodeManifestTestdata(t *testing.T) {
+func TestRunTestdataManifests(t *testing.T) {
 	tests := []struct {
 		file     string
-		wantKind string
-		wantName string
+		wantText []string
 	}{
-		{file: "pod.yaml", wantKind: "Pod", wantName: "nginx"},
-		{file: "deployment.yaml", wantKind: "Deployment", wantName: "nginx-deployment"},
-		{file: "statefulset.yaml", wantKind: "StatefulSet", wantName: "web"},
-		{file: "daemonset.yaml", wantKind: "DaemonSet", wantName: "fluentd-elasticsearch"},
+		{
+			file:     "pod.yaml",
+			wantText: []string{"Pod/nginx", "Effective Request: 250m", "Effective Request: 64Mi"},
+		},
+		{
+			file:     "deployment.yaml",
+			wantText: []string{"Deployment/nginx-deployment", "Effective Request: 250m", "Effective Limit:  500m"},
+		},
+		{
+			file:     "statefulset.yaml",
+			wantText: []string{"StatefulSet/web", "Effective Request: 250m", "Effective Limit:  128Mi"},
+		},
+		{
+			file:     "daemonset.yaml",
+			wantText: []string{"DaemonSet/fluentd-elasticsearch", "Effective Request: 100m", "Effective Limit:  200Mi"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -28,56 +39,80 @@ func TestDecodeManifestTestdata(t *testing.T) {
 				t.Fatalf("failed to read %s: %v", path, err)
 			}
 
-			obj, podSpec, err := decodeManifest(data)
-			if err != nil {
-				t.Fatalf("decodeManifest failed: %v", err)
+			var stdout, stderr bytes.Buffer
+			if err := run(bytes.NewReader(data), &stdout, &stderr, true); err != nil {
+				t.Fatalf("run failed: %v", err)
 			}
-			if obj.GetKind() != tc.wantKind {
-				t.Errorf("got kind %q, want %q", obj.GetKind(), tc.wantKind)
+			out := stdout.String()
+			for _, want := range tc.wantText {
+				if !strings.Contains(out, want) {
+					t.Errorf("stdout missing %q:\n%s", want, out)
+				}
 			}
-			if obj.GetName() != tc.wantName {
-				t.Errorf("got name %q, want %q", obj.GetName(), tc.wantName)
-			}
-			if podSpec == nil {
-				t.Fatal("expected non-nil podSpec")
+			if stderr.Len() != 0 {
+				t.Errorf("expected empty stderr, got: %s", stderr.String())
 			}
 		})
 	}
 }
 
-func TestExtractPodSpecErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		obj  *unstructured.Unstructured
-	}{
-		{
-			name: "unsupported kind",
-			obj: &unstructured.Unstructured{
-				Object: map[string]interface{}{
-					"apiVersion": "v1",
-					"kind":       "Service",
-					"metadata":   map[string]interface{}{"name": "svc"},
-				},
-			},
-		},
-		{
-			name: "missing podSpec in Deployment",
-			obj: &unstructured.Unstructured{
-				Object: map[string]interface{}{
-					"apiVersion": "apps/v1",
-					"kind":       "Deployment",
-					"metadata":   map[string]interface{}{"name": "empty-deploy"},
-					"spec":       map[string]interface{}{},
-				},
-			},
-		},
-	}
+func TestRunMultiDocumentMixedStrictModes(t *testing.T) {
+	input := `
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-svc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "64Mi"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: job
+            resources:
+              requests:
+                cpu: "50m"
+`
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := extractPodSpec(tc.obj); err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
-			}
-		})
-	}
+	t.Run("non-strict skips Service and processes workloads", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run(strings.NewReader(input), &stdout, &stderr, false); err != nil {
+			t.Fatalf("run failed: %v", err)
+		}
+		if !strings.Contains(stdout.String(), "Deployment/web") {
+			t.Errorf("stdout missing Deployment/web:\n%s", stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "CronJob/nightly") {
+			t.Errorf("stdout missing CronJob/nightly:\n%s", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "Service/my-svc") {
+			t.Errorf("expected stderr skip notice for Service/my-svc, got: %s", stderr.String())
+		}
+	})
+
+	t.Run("strict fails on Service", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run(strings.NewReader(input), &stdout, &stderr, true); err == nil {
+			t.Fatal("expected error in strict mode, got nil")
+		}
+	})
 }
