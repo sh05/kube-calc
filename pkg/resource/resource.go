@@ -180,7 +180,7 @@ func processOverhead(podSpec map[string]interface{}, s *Summary) error {
 		return err
 	}
 	for k, v := range parsed {
-		s.Overhead[k] = v.DeepCopy()
+		s.Overhead[k] = v
 	}
 	return nil
 }
@@ -250,7 +250,7 @@ func parseQuantityMap(scope, rt string, resources map[string]interface{}) (map[s
 func applyDefaultRequests(requests, limits map[string]resource.Quantity) {
 	for k, v := range limits {
 		if _, exists := requests[k]; !exists {
-			requests[k] = v.DeepCopy()
+			requests[k] = v
 		}
 	}
 }
@@ -265,7 +265,7 @@ func addMaps(a, b map[string]resource.Quantity) map[string]resource.Quantity {
 func updateMax(dest, src map[string]resource.Quantity) {
 	for k, v := range src {
 		if current, exists := dest[k]; !exists || v.Cmp(current) > 0 {
-			dest[k] = v.DeepCopy()
+			dest[k] = v
 		}
 	}
 }
@@ -273,11 +273,11 @@ func updateMax(dest, src map[string]resource.Quantity) {
 func sumValues(dest, src map[string]resource.Quantity) {
 	for k, v := range src {
 		if current, exists := dest[k]; exists {
-			next := current.DeepCopy()
+			next := current
 			next.Add(v)
 			dest[k] = next
 		} else {
-			dest[k] = v.DeepCopy()
+			dest[k] = v
 		}
 	}
 }
@@ -292,12 +292,12 @@ func calculateEffective(s *Summary, opts Options) {
 	// KEP-2837: Non-zero Pod-level resources override container-aggregated values for those keys.
 	for k, v := range s.PodLevelRequests {
 		if !v.IsZero() {
-			s.EffectiveRequests[k] = v.DeepCopy()
+			s.EffectiveRequests[k] = v
 		}
 	}
 	for k, v := range s.PodLevelLimits {
 		if !v.IsZero() {
-			s.EffectiveLimits[k] = v.DeepCopy()
+			s.EffectiveLimits[k] = v
 		}
 	}
 
@@ -305,12 +305,12 @@ func calculateEffective(s *Summary, opts Options) {
 	if !opts.ExcludeOverhead {
 		for k, ov := range s.Overhead {
 			if val, ok := s.EffectiveRequests[k]; ok && !val.IsZero() {
-				next := val.DeepCopy()
+				next := val
 				next.Add(ov)
 				s.EffectiveRequests[k] = next
 			}
 			if val, ok := s.EffectiveLimits[k]; ok && !val.IsZero() {
-				next := val.DeepCopy()
+				next := val
 				next.Add(ov)
 				s.EffectiveLimits[k] = next
 			}
@@ -333,14 +333,14 @@ func mergeEffective(initMax, total, dest map[string]resource.Quantity) {
 		switch {
 		case hasInit && hasTotal:
 			if totalQty.Cmp(initQty) > 0 {
-				dest[k] = totalQty.DeepCopy()
+				dest[k] = totalQty
 			} else {
-				dest[k] = initQty.DeepCopy()
+				dest[k] = initQty
 			}
 		case hasInit:
-			dest[k] = initQty.DeepCopy()
+			dest[k] = initQty
 		default:
-			dest[k] = totalQty.DeepCopy()
+			dest[k] = totalQty
 		}
 	}
 }
@@ -417,12 +417,12 @@ func MultiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {
 		return zero
 	}
 	if factor == 1 {
-		return q.DeepCopy()
+		return q
 	}
 
 	var result resource.Quantity
 	result.Format = q.Format
-	addend := q.DeepCopy()
+	addend := q
 	n := factor
 	for n > 0 {
 		if n&1 == 1 {

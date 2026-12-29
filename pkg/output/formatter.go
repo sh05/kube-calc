@@ -49,7 +49,7 @@ type Report struct {
 func QuantitiesToMap(m map[string]k8sresource.Quantity) ResourceValues {
 	out := make(ResourceValues, len(m))
 	for k, v := range m {
-		q := v.DeepCopy()
+		q := v
 		out[k] = q.String()
 	}
 	return out

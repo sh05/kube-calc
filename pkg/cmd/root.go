@@ -15,14 +15,14 @@ import (
 var Version = "dev"
 
 type rootOptions struct {
-	filenames                   []string
-	recursive                   bool
-	configPath                  string
-	outputFormat                string
-	strict                      bool
-	showTotal                   bool
-	defaultRequestsFromLimits   bool
-	excludeOverhead             bool
+	filenames                 []string
+	recursive                 bool
+	configPath                string
+	outputFormat              string
+	strict                    bool
+	showTotal                 bool
+	defaultRequestsFromLimits bool
+	excludeOverhead           bool
 }
 
 // NewRootCommand creates the root cobra command for the kubectl plugin.

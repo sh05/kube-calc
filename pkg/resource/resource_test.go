@@ -366,7 +366,7 @@ func TestSummaryFormat(t *testing.T) {
 	if cpuIdx == -1 || gpuIdx == -1 || memIdx == -1 {
 		t.Fatalf("expected cpu, gpu, memory sections in output:\n%s", out)
 	}
-	if !(cpuIdx < gpuIdx && gpuIdx < memIdx) {
+	if cpuIdx >= gpuIdx || gpuIdx >= memIdx {
 		t.Fatalf("expected sorted order cpu < gpu < memory, got:\n%s", out)
 	}
 	for _, want := range []string{
