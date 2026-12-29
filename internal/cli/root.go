@@ -28,6 +28,7 @@ type rootOptions struct {
 	perPod                    bool
 	cpuUnit                   string
 	memoryUnit                string
+	groupBy                   string
 	namespace                 string
 	kind                      string
 	sortBy                    string
@@ -75,11 +76,12 @@ func NewRootCommandWithOptions(use string, isTTY func(io.Reader) bool) *cobra.Co
 	flags.StringSliceVarP(&opts.filenames, "filename", "f", nil, "manifest files, directories, or '-' for stdin")
 	flags.BoolVarP(&opts.recursive, "recursive", "R", false, "recurse into directories specified with -f/--filename")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "path to custom resource config file")
-	flags.StringVarP(&opts.outputFormat, "output", "o", "table", "output format: table, wide, json, yaml")
+	flags.StringVarP(&opts.outputFormat, "output", "o", "table", "output format: table, wide, json, yaml, markdown (md), csv")
 	flags.BoolVar(&opts.detail, "detail", false, "show detailed resource breakdown (initContainers, sidecars, containers, pod-level, overhead)")
 	flags.BoolVar(&opts.perPod, "per-pod", false, "display per-pod effective resources instead of replica-scaled workload totals in table output")
 	flags.StringVar(&opts.cpuUnit, "cpu-unit", "raw", "CPU unit for table output: raw, auto, milli, core")
 	flags.StringVar(&opts.memoryUnit, "memory-unit", "raw", "memory unit for table output: raw, auto, Mi, Gi, bytes")
+	flags.StringVar(&opts.groupBy, "group-by", "", "group aggregated results by: namespace")
 	flags.StringVarP(&opts.namespace, "namespace", "n", "", "filter workloads by metadata.namespace")
 	flags.StringVar(&opts.kind, "kind", "", "filter workloads by resource Kind (case-insensitive)")
 	flags.StringVar(&opts.sortBy, "sort-by", "", "sort workloads by: name, cpu-requests, memory-requests, cpu-limits, memory-limits")
@@ -166,8 +168,91 @@ func sortWorkloads(workloads []output.WorkloadReport, sortBy string) {
 	})
 }
 
+func validateGroupBy(groupBy string) error {
+	switch groupBy {
+	case "", "namespace":
+		return nil
+	default:
+		return fmt.Errorf("unsupported --group-by value %q: must be one of namespace", groupBy)
+	}
+}
+
+func groupByNamespace(workloads []output.WorkloadReport, sortBy string) []output.NamespaceReport {
+	type acc struct {
+		count           int
+		includesPerNode bool
+		totals          []resource.ResourceTotals
+	}
+	byNS := make(map[string]*acc)
+	for _, wl := range workloads {
+		entry, ok := byNS[wl.Namespace]
+		if !ok {
+			entry = &acc{}
+			byNS[wl.Namespace] = entry
+		}
+		entry.count++
+		if wl.PerNode {
+			entry.includesPerNode = true
+		}
+		entry.totals = append(entry.totals, wl.Scaled)
+	}
+
+	groups := make([]output.NamespaceReport, 0, len(byNS))
+	for ns, entry := range byNS {
+		summed := resource.SumTotals(entry.totals...)
+		groups = append(groups, output.NamespaceReport{
+			Namespace:       ns,
+			WorkloadCount:   entry.count,
+			IncludesPerNode: entry.includesPerNode,
+			Requests:        output.QuantitiesToMap(summed.Requests),
+			Limits:          output.QuantitiesToMap(summed.Limits),
+			Totals:          summed,
+		})
+	}
+
+	qtyFor := func(g output.NamespaceReport, key string, isLimit bool) k8sresource.Quantity {
+		m := g.Totals.Requests
+		if isLimit {
+			m = g.Totals.Limits
+		}
+		q, ok := m[key]
+		if !ok {
+			return k8sresource.Quantity{}
+		}
+		return q
+	}
+
+	sort.SliceStable(groups, func(i, j int) bool {
+		a, b := groups[i], groups[j]
+		var cmp int
+		switch sortBy {
+		case "cpu-requests":
+			qa, qb := qtyFor(a, "cpu", false), qtyFor(b, "cpu", false)
+			cmp = qb.Cmp(qa)
+		case "memory-requests":
+			qa, qb := qtyFor(a, "memory", false), qtyFor(b, "memory", false)
+			cmp = qb.Cmp(qa)
+		case "cpu-limits":
+			qa, qb := qtyFor(a, "cpu", true), qtyFor(b, "cpu", true)
+			cmp = qb.Cmp(qa)
+		case "memory-limits":
+			qa, qb := qtyFor(a, "memory", true), qtyFor(b, "memory", true)
+			cmp = qb.Cmp(qa)
+		}
+		if cmp != 0 {
+			return cmp < 0
+		}
+		return a.Namespace < b.Namespace
+	})
+
+	return groups
+}
+
 func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) error {
 	if err := validateSortBy(opts.sortBy); err != nil {
+		return err
+	}
+	if err := validateGroupBy(opts.groupBy); err != nil {
 		return err
 	}
 	if err := output.ValidateCPUUnit(opts.cpuUnit); err != nil {
@@ -272,6 +357,10 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 
 	sortWorkloads(report.Workloads, opts.sortBy)
 
+	if opts.groupBy == "namespace" {
+		report.Groups = groupByNamespace(report.Workloads, opts.sortBy)
+	}
+
 	if opts.showTotal {
 		grand := resource.SumTotals(allTotals...)
 		report.GrandTotal = &output.TotalsReport{
@@ -288,6 +377,7 @@ func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) erro
 		PerPod:     opts.perPod,
 		CPUUnit:    opts.cpuUnit,
 		MemoryUnit: opts.memoryUnit,
+		GroupBy:    opts.groupBy,
 	}); err != nil {
 		return err
 	}

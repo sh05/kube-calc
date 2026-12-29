@@ -2,6 +2,7 @@ package output
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -293,6 +294,103 @@ func TestFormatReportDetail(t *testing.T) {
 		bd := decoded.Workloads[0].Breakdown
 		if bd == nil || bd.InitMaxRequests["cpu"].Raw != "500m" {
 			t.Fatalf("unexpected breakdown: %+v", bd)
+		}
+	})
+}
+
+func TestFormatMarkdownCSVAndGroupByNamespace(t *testing.T) {
+	rep := sampleReport(true)
+	rep.Groups = []NamespaceReport{
+		{
+			Namespace:     "default",
+			WorkloadCount: 1,
+			Requests:      ResourceValues{"cpu": qv("750m"), "memory": qv("192Mi")},
+			Limits:        ResourceValues{"cpu": qv("1500m"), "memory": qv("384Mi")},
+		},
+		{
+			Namespace:       "",
+			WorkloadCount:   1,
+			IncludesPerNode: true,
+			Requests:        ResourceValues{"cpu": qv("100m")},
+			Limits:          ResourceValues{},
+		},
+	}
+
+	t.Run("markdown workloads", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FormatReport(&buf, rep, "md"); err != nil {
+			t.Fatalf("FormatReport(md) failed: %v", err)
+		}
+		out := buf.String()
+		for _, want := range []string{
+			"| NAMESPACE | WORKLOAD | REPLICAS | CPU (REQ/LIM) | MEM (REQ/LIM) |",
+			"| default | Deployment/web | 3 | 750m / 1500m | 192Mi / 384Mi |",
+			"| - | **TOTAL** | - | **850m / 1500m** | **192Mi / 384Mi** |",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("markdown output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("markdown group-by namespace", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FormatReportWithOptions(&buf, rep, FormatOptions{Format: "markdown", GroupBy: "namespace"}); err != nil {
+			t.Fatalf("FormatReportWithOptions failed: %v", err)
+		}
+		out := buf.String()
+		for _, want := range []string{
+			"| NAMESPACE | WORKLOADS | CPU (REQ/LIM) | MEM (REQ/LIM) |",
+			"| - | 1* | 100m / - | - / - |",
+			"| **TOTAL** | - | **850m / 1500m** | **192Mi / 384Mi** |",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("group markdown output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("csv workloads round-trips via encoding/csv", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FormatReport(&buf, rep, "csv"); err != nil {
+			t.Fatalf("FormatReport(csv) failed: %v", err)
+		}
+		records, err := csv.NewReader(&buf).ReadAll()
+		if err != nil {
+			t.Fatalf("csv.ReadAll failed: %v", err)
+		}
+		if len(records) != 4 {
+			t.Fatalf("got %d CSV rows (header + 2 + total), want 4", len(records))
+		}
+		if records[1][6] != "750" || records[3][6] != "850" {
+			t.Errorf("unexpected cpu_request_milli values: row1=%v row3=%v", records[1], records[3])
+		}
+	})
+
+	t.Run("csv group-by namespace round-trips via encoding/csv", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FormatReportWithOptions(&buf, rep, FormatOptions{Format: "csv", GroupBy: "namespace"}); err != nil {
+			t.Fatalf("FormatReportWithOptions(csv, group) failed: %v", err)
+		}
+		records, err := csv.NewReader(&buf).ReadAll()
+		if err != nil {
+			t.Fatalf("csv.ReadAll failed: %v", err)
+		}
+		if len(records) != 4 || records[1][0] != "default" || records[3][0] != "TOTAL" {
+			t.Fatalf("unexpected group CSV rows: %v", records)
+		}
+	})
+
+	t.Run("table group-by namespace", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FormatReportWithOptions(&buf, rep, FormatOptions{Format: "table", GroupBy: "namespace"}); err != nil {
+			t.Fatalf("FormatReportWithOptions(table, group) failed: %v", err)
+		}
+		out := buf.String()
+		for _, want := range []string{"NAMESPACE", "WORKLOADS", "default", "1*", "TOTAL"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("group table missing %q:\n%s", want, out)
+			}
 		}
 	})
 }

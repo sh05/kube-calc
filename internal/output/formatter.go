@@ -54,6 +54,16 @@ type WorkloadReport struct {
 	Scaled           resource.ResourceTotals `json:"-"`
 }
 
+// NamespaceReport represents aggregated resource totals for a single Kubernetes namespace.
+type NamespaceReport struct {
+	Namespace       string                  `json:"namespace"`
+	WorkloadCount   int                     `json:"workloadCount"`
+	IncludesPerNode bool                    `json:"includesPerNode,omitempty"`
+	Requests        ResourceValues          `json:"requests"`
+	Limits          ResourceValues          `json:"limits"`
+	Totals          resource.ResourceTotals `json:"-"`
+}
+
 // TotalsReport represents the grand total across all aggregated workloads.
 type TotalsReport struct {
 	Requests        ResourceValues          `json:"requests"`
@@ -64,8 +74,9 @@ type TotalsReport struct {
 
 // Report is the top-level structured output payload.
 type Report struct {
-	Workloads  []WorkloadReport `json:"workloads"`
-	GrandTotal *TotalsReport    `json:"grandTotal,omitempty"`
+	Workloads  []WorkloadReport  `json:"workloads"`
+	Groups     []NamespaceReport `json:"groups,omitempty"`
+	GrandTotal *TotalsReport     `json:"grandTotal,omitempty"`
 }
 
 // FormatOptions configures report rendering.
@@ -75,6 +86,7 @@ type FormatOptions struct {
 	PerPod     bool
 	CPUUnit    string
 	MemoryUnit string
+	GroupBy    string
 }
 
 // QuantitiesToMap converts a map of resource.Quantity into structured QuantityValue entries.
@@ -134,7 +146,7 @@ func FormatResourceInline(m ResourceValues) string {
 	return strings.Join(parts, ", ")
 }
 
-// FormatReport writes report to w in table, wide, json, or yaml format.
+// FormatReport writes report to w in table, wide, json, yaml, markdown (md), or csv format.
 func FormatReport(w io.Writer, report Report, format string) error {
 	return FormatReportWithOptions(w, report, FormatOptions{Format: format})
 }
@@ -143,12 +155,22 @@ func FormatReport(w io.Writer, report Report, format string) error {
 func FormatReportWithOptions(w io.Writer, report Report, opts FormatOptions) error {
 	switch opts.Format {
 	case "", "table":
+		if opts.GroupBy == "namespace" {
+			return formatGroupTable(w, report, opts)
+		}
 		if opts.Detail {
 			return formatDetail(w, report)
 		}
 		return formatTable(w, report, opts)
 	case "wide":
+		if opts.GroupBy == "namespace" {
+			return formatGroupTable(w, report, opts)
+		}
 		return formatWide(w, report, opts)
+	case "markdown", "md":
+		return formatMarkdown(w, report, opts)
+	case "csv":
+		return formatCSV(w, report, opts)
 	case "json":
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
@@ -161,7 +183,7 @@ func FormatReportWithOptions(w io.Writer, report Report, opts FormatOptions) err
 		_, err = w.Write(data)
 		return err
 	default:
-		return fmt.Errorf("unsupported output format %q: must be one of table, wide, json, yaml", opts.Format)
+		return fmt.Errorf("unsupported output format %q: must be one of table, wide, json, yaml, markdown (md), csv", opts.Format)
 	}
 }
 

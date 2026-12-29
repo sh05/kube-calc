@@ -205,7 +205,7 @@ spec:
 	t.Run("invalid output format errors", func(t *testing.T) {
 		cmd := NewRootCommand()
 		cmd.SetIn(strings.NewReader(manifest))
-		cmd.SetArgs([]string{"-o", "csv"})
+		cmd.SetArgs([]string{"-o", "xml"})
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("expected error for invalid output format")
 		}
@@ -523,6 +523,40 @@ spec:
 					t.Errorf("unexpected YAML breakdown: %+v", rep.Workloads[1].Breakdown)
 				}
 			}
+		}
+	})
+
+	t.Run("group-by namespace with total across formats", func(t *testing.T) {
+		for _, format := range []string{"table", "md", "csv", "json", "yaml"} {
+			cmd := NewRootCommand()
+			var stdout bytes.Buffer
+			cmd.SetIn(strings.NewReader(multi))
+			cmd.SetOut(&stdout)
+			cmd.SetArgs([]string{"--group-by", "namespace", "--total", "--sort-by", "cpu-requests", "-o", format})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute(%s) failed: %v", format, err)
+			}
+			if format == "json" {
+				var rep output.Report
+				if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+					t.Fatalf("invalid JSON: %v", err)
+				}
+				if len(rep.Groups) != 2 || rep.Groups[0].Namespace != "prod" || rep.Groups[0].Requests["cpu"].MilliValue != 1250 {
+					t.Fatalf("unexpected groups: %+v", rep.Groups)
+				}
+				if rep.GrandTotal == nil || rep.GrandTotal.Requests["cpu"].MilliValue != 1750 {
+					t.Fatalf("unexpected grand total: %+v", rep.GrandTotal)
+				}
+			}
+		}
+	})
+
+	t.Run("invalid group-by errors", func(t *testing.T) {
+		cmd := NewRootCommand()
+		cmd.SetIn(strings.NewReader(multi))
+		cmd.SetArgs([]string{"--group-by", "invalid"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for invalid --group-by")
 		}
 	})
 }
