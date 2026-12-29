@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sh05/kubectl-container-resource-aggregator/resource"
+	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/serializer/yaml"
@@ -47,14 +47,29 @@ func decodeManifest(data []byte) (*unstructured.Unstructured, map[string]interfa
 }
 
 func extractPodSpec(obj *unstructured.Unstructured) (map[string]interface{}, error) {
+	var (
+		podSpec map[string]interface{}
+		found   bool
+		err     error
+	)
+
 	switch obj.GetKind() {
 	case "Deployment", "StatefulSet", "DaemonSet":
-		return unstructured.NestedMap(obj.Object, "spec", "template", "spec")
+		podSpec, found, err = unstructured.NestedMap(obj.Object, "spec", "template", "spec")
 	case "Pod":
-		return unstructured.NestedMap(obj.Object, "spec")
+		podSpec, found, err = unstructured.NestedMap(obj.Object, "spec")
 	default:
 		return nil, fmt.Errorf("未対応のリソースタイプ: %s", obj.GetKind())
 	}
+
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("PodSpec が見つかりません: %s/%s", obj.GetKind(), obj.GetName())
+	}
+
+	return podSpec, nil
 }
 
 func printResult(obj *unstructured.Unstructured, s *resource.Summary) {
