@@ -146,11 +146,11 @@ func processPodLevelResources(podSpec map[string]interface{}, s *Summary, opts O
 		return fmt.Errorf("pod spec.resources must be a map")
 	}
 
-	reqMap, err := parseResourceField("pod", res, "requests")
+	reqMap, err := parseResourceField("pod spec", res, "requests")
 	if err != nil {
 		return err
 	}
-	limMap, err := parseResourceField("pod", res, "limits")
+	limMap, err := parseResourceField("pod spec", res, "limits")
 	if err != nil {
 		return err
 	}
@@ -175,7 +175,7 @@ func processOverhead(podSpec map[string]interface{}, s *Summary) error {
 		return fmt.Errorf("pod spec.overhead must be a map")
 	}
 
-	parsed, err := parseQuantityMap("pod", "overhead", overheadMap)
+	parsed, err := parseQuantityMap("pod spec", "overhead", overheadMap)
 	if err != nil {
 		return err
 	}
@@ -204,11 +204,12 @@ func parseContainerResources(name string, container map[string]interface{}, opts
 		return nil, nil, fmt.Errorf("container %q: resources must be a map", name)
 	}
 
-	reqMap, err := parseResourceField(name, res, "requests")
+	scope := fmt.Sprintf("container %q", name)
+	reqMap, err := parseResourceField(scope, res, "requests")
 	if err != nil {
 		return nil, nil, err
 	}
-	limMap, err := parseResourceField(name, res, "limits")
+	limMap, err := parseResourceField(scope, res, "limits")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -228,7 +229,7 @@ func parseResourceField(scope string, res map[string]interface{}, rt string) (ma
 
 	resources, ok := raw.(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("container %q: %s must be a map", scope, rt)
+		return nil, fmt.Errorf("%s: %s must be a map", scope, rt)
 	}
 
 	return parseQuantityMap(scope, rt, resources)
@@ -240,7 +241,10 @@ func parseQuantityMap(scope, rt string, resources map[string]interface{}) (map[s
 		valStr := fmt.Sprintf("%v", v)
 		qty, err := resource.ParseQuantity(valStr)
 		if err != nil {
-			return nil, fmt.Errorf("container %q: invalid %s.%s quantity %q: %w", scope, rt, k, valStr, err)
+			return nil, fmt.Errorf("%s: invalid %s.%s quantity %q: %w", scope, rt, k, valStr, err)
+		}
+		if qty.Sign() < 0 {
+			return nil, fmt.Errorf("%s: invalid %s.%s quantity %q: must not be negative", scope, rt, k, valStr)
 		}
 		qtyMap[k] = qty
 	}

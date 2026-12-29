@@ -164,6 +164,55 @@ func TestDecodeInvalidYAML(t *testing.T) {
 	if _, err := Decode(strings.NewReader(input)); err == nil {
 		t.Fatal("expected error for invalid YAML, got nil")
 	}
+	var skipped []string
+	_, err := DecodeWithOptions(strings.NewReader(input), DecodeOptions{
+		OnSkipNonK8s: func(reason string) { skipped = append(skipped, reason) },
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid YAML syntax even with OnSkipNonK8s")
+	}
+}
+
+func TestDecodeNonK8sYAML(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "helm values map without apiVersion or kind",
+			input: "replicaCount: 2\nimage:\n  repository: nginx\n",
+		},
+		{
+			name:  "top-level YAML list like CR config",
+			input: "- group: argoproj.io\n  kind: Rollout\n  podSpecPath: spec/template/spec\n",
+		},
+		{
+			name:  "missing version only",
+			input: "kind: Deployment\nmetadata:\n  name: no-version\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Decode(strings.NewReader(tc.input)); err == nil {
+				t.Fatal("expected strict Decode to fail on non-K8s YAML")
+			}
+
+			var skipped []string
+			objs, err := DecodeWithOptions(strings.NewReader(tc.input), DecodeOptions{
+				OnSkipNonK8s: func(reason string) { skipped = append(skipped, reason) },
+			})
+			if err != nil {
+				t.Fatalf("expected non-K8s YAML to be skipped, got error: %v", err)
+			}
+			if len(objs) != 0 {
+				t.Fatalf("expected 0 objects, got %d", len(objs))
+			}
+			if len(skipped) != 1 {
+				t.Fatalf("expected 1 skip callback, got %d", len(skipped))
+			}
+		})
+	}
 }
 
 func TestExtractPodSpecBuiltinWorkloads(t *testing.T) {
@@ -303,6 +352,33 @@ func TestExtractPodSpecErrors(t *testing.T) {
 		}
 		if errors.Is(err, ErrUnsupportedKind) {
 			t.Fatalf("expected missing PodSpec error, not ErrUnsupportedKind: %v", err)
+		}
+	})
+
+	t.Run("CRD colliding with built-in Kind returns ErrUnsupportedKind", func(t *testing.T) {
+		for _, tc := range []struct {
+			apiVersion string
+			kind       string
+		}{
+			{"example.com/v1", "Job"},
+			{"example.com/v1", "Deployment"},
+		} {
+			obj := &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"apiVersion": tc.apiVersion,
+					"kind":       tc.kind,
+					"metadata":   map[string]interface{}{"name": "custom"},
+					"spec": map[string]interface{}{
+						"template": map[string]interface{}{
+							"spec": map[string]interface{}{"containers": []interface{}{}},
+						},
+					},
+				},
+			}
+			_, err := e.ExtractPodSpec(obj)
+			if !errors.Is(err, ErrUnsupportedKind) {
+				t.Errorf("%s %s: expected ErrUnsupportedKind, got: %v", tc.apiVersion, tc.kind, err)
+			}
 		}
 	})
 }

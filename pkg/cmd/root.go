@@ -3,6 +3,8 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/manifest"
@@ -27,6 +29,14 @@ type rootOptions struct {
 
 // NewRootCommand creates the root cobra command for the kubectl plugin.
 func NewRootCommand() *cobra.Command {
+	return NewRootCommandWithTTY(defaultIsTTY)
+}
+
+// NewRootCommandWithTTY creates the root cobra command with a custom TTY detector (useful for tests).
+func NewRootCommandWithTTY(isTTY func(io.Reader) bool) *cobra.Command {
+	if isTTY == nil {
+		isTTY = defaultIsTTY
+	}
 	opts := &rootOptions{}
 
 	cmd := &cobra.Command{
@@ -36,7 +46,7 @@ func NewRootCommand() *cobra.Command {
 		Version:      Version,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return run(cmd, opts)
+			return run(cmd, opts, isTTY)
 		},
 	}
 
@@ -53,7 +63,23 @@ func NewRootCommand() *cobra.Command {
 	return cmd
 }
 
-func run(cmd *cobra.Command, opts *rootOptions) error {
+func defaultIsTTY(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func run(cmd *cobra.Command, opts *rootOptions, isTTY func(io.Reader) bool) error {
+	if len(opts.filenames) == 0 && isTTY(cmd.InOrStdin()) {
+		return errors.New("no input provided: pipe manifests to stdin or specify -f/--filename")
+	}
+
 	var (
 		cfg *config.Config
 		err error
@@ -67,7 +93,7 @@ func run(cmd *cobra.Command, opts *rootOptions) error {
 		return err
 	}
 
-	objs, err := LoadManifestFiles(opts.filenames, opts.recursive, cmd.InOrStdin())
+	objs, err := LoadManifestFilesWithOptions(opts.filenames, opts.recursive, cmd.InOrStdin(), opts.strict, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -78,8 +104,10 @@ func run(cmd *cobra.Command, opts *rootOptions) error {
 		ExcludeOverhead:              opts.excludeOverhead,
 	}
 
+	report := output.Report{
+		Workloads: []output.WorkloadReport{},
+	}
 	var (
-		report          output.Report
 		allTotals       []resource.ResourceTotals
 		includesPerNode bool
 	)

@@ -13,9 +13,22 @@ import (
 
 const decoderBufferSize = 4096
 
+// DecodeOptions configures optional behavior when decoding YAML/JSON manifest streams.
+type DecodeOptions struct {
+	// OnSkipNonK8s, when non-nil, skips valid YAML/JSON documents that are not
+	// Kubernetes objects (non-object top-level values or missing apiVersion/kind)
+	// instead of returning an error.
+	OnSkipNonK8s func(reason string)
+}
+
 // Decode reads one or more YAML/JSON Kubernetes manifests from r,
 // skipping empty documents and flattening List/*List resources.
 func Decode(r io.Reader) ([]*unstructured.Unstructured, error) {
+	return DecodeWithOptions(r, DecodeOptions{})
+}
+
+// DecodeWithOptions reads one or more YAML/JSON Kubernetes manifests from r with opts.
+func DecodeWithOptions(r io.Reader, opts DecodeOptions) ([]*unstructured.Unstructured, error) {
 	dec := utilyaml.NewYAMLOrJSONDecoder(r, decoderBufferSize)
 	var result []*unstructured.Unstructured
 
@@ -33,8 +46,28 @@ func Decode(r io.Reader) ([]*unstructured.Unstructured, error) {
 			continue
 		}
 
+		if trimmed[0] != '{' {
+			if opts.OnSkipNonK8s != nil {
+				opts.OnSkipNonK8s("not a Kubernetes object")
+				continue
+			}
+			return nil, errors.New("failed to unmarshal manifest: not a JSON/YAML object")
+		}
+
 		obj := &unstructured.Unstructured{}
 		if err := obj.UnmarshalJSON(trimmed); err != nil {
+			if opts.OnSkipNonK8s != nil && (runtime.IsMissingKind(err) || runtime.IsMissingVersion(err)) {
+				opts.OnSkipNonK8s(err.Error())
+				continue
+			}
+			return nil, fmt.Errorf("failed to unmarshal manifest: %w", err)
+		}
+		if obj.GetAPIVersion() == "" {
+			err := runtime.NewMissingVersionErr(string(trimmed))
+			if opts.OnSkipNonK8s != nil {
+				opts.OnSkipNonK8s(err.Error())
+				continue
+			}
 			return nil, fmt.Errorf("failed to unmarshal manifest: %w", err)
 		}
 

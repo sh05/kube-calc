@@ -6,20 +6,24 @@ import (
 
 	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // ErrUnsupportedKind is returned when a resource kind has no known PodSpec path.
 var ErrUnsupportedKind = errors.New("unsupported resource kind")
 
-var builtinPodSpecPaths = map[string][]string{
-	"Pod":                   {"spec"},
-	"Deployment":            {"spec", "template", "spec"},
-	"StatefulSet":           {"spec", "template", "spec"},
-	"DaemonSet":             {"spec", "template", "spec"},
-	"ReplicaSet":            {"spec", "template", "spec"},
-	"ReplicationController": {"spec", "template", "spec"},
-	"Job":                   {"spec", "template", "spec"},
-	"CronJob":               {"spec", "jobTemplate", "spec", "template", "spec"},
+var builtinPodSpecPaths = map[schema.GroupKind][]string{
+	{Group: "", Kind: "Pod"}:                   {"spec"},
+	{Group: "", Kind: "ReplicationController"}: {"spec", "template", "spec"},
+	{Group: "apps", Kind: "Deployment"}:        {"spec", "template", "spec"},
+	{Group: "apps", Kind: "StatefulSet"}:       {"spec", "template", "spec"},
+	{Group: "apps", Kind: "DaemonSet"}:         {"spec", "template", "spec"},
+	{Group: "apps", Kind: "ReplicaSet"}:        {"spec", "template", "spec"},
+	{Group: "extensions", Kind: "Deployment"}:  {"spec", "template", "spec"},
+	{Group: "extensions", Kind: "DaemonSet"}:   {"spec", "template", "spec"},
+	{Group: "extensions", Kind: "ReplicaSet"}:  {"spec", "template", "spec"},
+	{Group: "batch", Kind: "Job"}:              {"spec", "template", "spec"},
+	{Group: "batch", Kind: "CronJob"}:          {"spec", "jobTemplate", "spec", "template", "spec"},
 }
 
 // Extractor extracts a PodSpec map from Kubernetes unstructured objects.
@@ -44,17 +48,25 @@ type ReplicaInfo struct {
 	PerNode bool
 }
 
-var replicaScaledKinds = map[string]bool{
-	"Deployment":            true,
-	"StatefulSet":           true,
-	"ReplicaSet":            true,
-	"ReplicationController": true,
+var replicaScaledGroupKinds = map[schema.GroupKind]bool{
+	{Group: "apps", Kind: "Deployment"}:        true,
+	{Group: "apps", Kind: "StatefulSet"}:       true,
+	{Group: "apps", Kind: "ReplicaSet"}:        true,
+	{Group: "extensions", Kind: "Deployment"}:  true,
+	{Group: "extensions", Kind: "ReplicaSet"}:  true,
+	{Group: "", Kind: "ReplicationController"}: true,
+}
+
+var daemonSetGroupKinds = map[schema.GroupKind]bool{
+	{Group: "apps", Kind: "DaemonSet"}:       true,
+	{Group: "extensions", Kind: "DaemonSet"}: true,
 }
 
 // ExtractReplicas returns replica scaling metadata for supported workload and configured custom resource objects.
 func (e *Extractor) ExtractReplicas(obj *unstructured.Unstructured) (ReplicaInfo, error) {
+	gvk := obj.GroupVersionKind()
 	if e.cfg != nil {
-		if rule, matched := e.cfg.Match(obj.GroupVersionKind()); matched {
+		if rule, matched := e.cfg.Match(gvk); matched {
 			if rule.ReplicasPath == "" {
 				return ReplicaInfo{Count: 1}, nil
 			}
@@ -62,10 +74,11 @@ func (e *Extractor) ExtractReplicas(obj *unstructured.Unstructured) (ReplicaInfo
 		}
 	}
 
-	if obj.GetKind() == "DaemonSet" {
+	gk := gvk.GroupKind()
+	if daemonSetGroupKinds[gk] {
 		return ReplicaInfo{Count: 1, PerNode: true}, nil
 	}
-	if replicaScaledKinds[obj.GetKind()] {
+	if replicaScaledGroupKinds[gk] {
 		return readReplicasField(obj, []string{"spec", "replicas"})
 	}
 	return ReplicaInfo{Count: 1}, nil
@@ -87,23 +100,24 @@ func readReplicasField(obj *unstructured.Unstructured, fields []string) (Replica
 
 // ExtractPodSpec returns the PodSpec map for supported workload and configured custom resource objects.
 func (e *Extractor) ExtractPodSpec(obj *unstructured.Unstructured) (map[string]interface{}, error) {
+	gvk := obj.GroupVersionKind()
 	var (
 		fields []string
 		ok     bool
 	)
 
 	if e.cfg != nil {
-		if rule, matched := e.cfg.Match(obj.GroupVersionKind()); matched {
+		if rule, matched := e.cfg.Match(gvk); matched {
 			fields = rule.PodSpecFields()
 			ok = true
 		}
 	}
 
 	if !ok {
-		fields, ok = builtinPodSpecPaths[obj.GetKind()]
+		fields, ok = builtinPodSpecPaths[gvk.GroupKind()]
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, obj.GetKind())
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, gvk.GroupKind().String())
 	}
 
 	podSpec, found, err := unstructured.NestedMap(obj.Object, fields...)

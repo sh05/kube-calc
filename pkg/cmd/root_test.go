@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,6 +217,101 @@ spec:
 		cmd.SetArgs([]string{"deploy"})
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("expected error for unexpected positional argument")
+		}
+	})
+}
+
+func TestRootCommandEmptyJSONIsArray(t *testing.T) {
+	cmd := NewRootCommand()
+	var stdout, stderr bytes.Buffer
+	cmd.SetIn(strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n"))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"-o", "json"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	raw := stdout.String()
+	if !strings.Contains(raw, `"workloads": []`) {
+		t.Fatalf("expected empty JSON array for workloads, got:\n%s", raw)
+	}
+	if strings.Contains(raw, `"workloads": null`) {
+		t.Fatalf("did not expect null workloads:\n%s", raw)
+	}
+}
+
+func TestRootCommandTTYReturnsError(t *testing.T) {
+	cmd := NewRootCommandWithTTY(func(io.Reader) bool { return true })
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error when stdin is a TTY with no -f")
+	}
+	if !strings.Contains(err.Error(), "no input provided") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRootCommandSkipsNonK8sYAMLInDirectory(t *testing.T) {
+	tmp := t.TempDir()
+	deployYAML := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        resources:
+          requests:
+            cpu: "100m"
+`
+	if err := os.WriteFile(filepath.Join(tmp, "deploy.yaml"), []byte(deployYAML), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "values.yaml"), []byte("replicaCount: 2\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "cr-list.yaml"), []byte("- group: example.com\n  kind: Foo\n  podSpecPath: spec/template/spec\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	t.Run("non-strict skips non-K8s YAML files", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"-f", tmp, "-o", "json"})
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute failed: %v", err)
+		}
+		var rep output.Report
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if len(rep.Workloads) != 1 || rep.Workloads[0].Name != "web" {
+			t.Fatalf("unexpected workloads: %+v", rep.Workloads)
+		}
+		if !strings.Contains(stderr.String(), "values.yaml") || !strings.Contains(stderr.String(), "cr-list.yaml") {
+			t.Errorf("expected skip notices for values.yaml and cr-list.yaml, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("strict fails on non-K8s YAML file", func(t *testing.T) {
+		cmd := NewRootCommand()
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"-f", tmp, "--strict"})
+
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error in strict mode for non-K8s YAML")
 		}
 	})
 }

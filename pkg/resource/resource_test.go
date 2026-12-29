@@ -712,14 +712,23 @@ func TestAggregateLimitsAsDefaultRequests(t *testing.T) {
 
 func TestAggregateInvalidOverheadAndPodLevelResources(t *testing.T) {
 	tests := []struct {
-		name    string
-		podSpec map[string]interface{}
+		name        string
+		podSpec     map[string]interface{}
+		errContains []string
 	}{
 		{
 			name: "invalid overhead quantity",
 			podSpec: map[string]interface{}{
 				"overhead": map[string]interface{}{"cpu": "not-a-qty"},
 			},
+			errContains: []string{"pod spec", "overhead.cpu"},
+		},
+		{
+			name: "negative overhead quantity",
+			podSpec: map[string]interface{}{
+				"overhead": map[string]interface{}{"memory": "-64Mi"},
+			},
+			errContains: []string{"pod spec", "overhead.memory", "negative"},
 		},
 		{
 			name: "invalid pod-level resources quantity",
@@ -728,25 +737,60 @@ func TestAggregateInvalidOverheadAndPodLevelResources(t *testing.T) {
 					"requests": map[string]interface{}{"memory": "123ZZ"},
 				},
 			},
+			errContains: []string{"pod spec", "requests.memory"},
+		},
+		{
+			name: "negative container quantity",
+			podSpec: map[string]interface{}{
+				"containers": []interface{}{
+					map[string]interface{}{
+						"name": "neg-app",
+						"resources": map[string]interface{}{
+							"requests": map[string]interface{}{"cpu": "-100m"},
+						},
+					},
+				},
+			},
+			errContains: []string{"neg-app", "requests.cpu", "negative"},
+		},
+		{
+			name: "non-map pod-level requests",
+			podSpec: map[string]interface{}{
+				"resources": map[string]interface{}{
+					"requests": "invalid",
+				},
+			},
+			errContains: []string{"pod spec", "requests must be a map"},
 		},
 		{
 			name: "non-map overhead",
 			podSpec: map[string]interface{}{
 				"overhead": "invalid",
 			},
+			errContains: []string{"pod spec.overhead"},
 		},
 		{
 			name: "non-map pod-level resources",
 			podSpec: map[string]interface{}{
 				"resources": "invalid",
 			},
+			errContains: []string{"pod spec.resources"},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Aggregate(tc.podSpec); err == nil {
+			_, err := Aggregate(tc.podSpec)
+			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			for _, substr := range tc.errContains {
+				if !strings.Contains(err.Error(), substr) {
+					t.Errorf("error %q does not contain %q", err.Error(), substr)
+				}
+			}
+			if strings.Contains(err.Error(), `container "pod"`) {
+				t.Errorf("pod-level error should not say container \"pod\": %q", err.Error())
 			}
 		})
 	}

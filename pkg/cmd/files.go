@@ -13,17 +13,23 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// LoadManifestFiles decodes Kubernetes manifests from stdin (when paths is empty or contains "-"),
+// LoadManifestFiles decodes Kubernetes manifests strictly from stdin (when paths is empty or contains "-"),
 // files, or directories (optionally recursively).
 func LoadManifestFiles(paths []string, recursive bool, stdin io.Reader) ([]*unstructured.Unstructured, error) {
+	return LoadManifestFilesWithOptions(paths, recursive, stdin, true, io.Discard)
+}
+
+// LoadManifestFilesWithOptions decodes Kubernetes manifests from stdin, files, or directories.
+// When strict is false, non-Kubernetes YAML/JSON documents are skipped and reported to stderr.
+func LoadManifestFilesWithOptions(paths []string, recursive bool, stdin io.Reader, strict bool, stderr io.Writer) ([]*unstructured.Unstructured, error) {
 	if len(paths) == 0 {
-		return manifest.Decode(stdin)
+		return decodeReader(stdin, "stdin", strict, stderr)
 	}
 
 	var all []*unstructured.Unstructured
 	for _, p := range paths {
 		if p == "-" {
-			objs, err := manifest.Decode(stdin)
+			objs, err := decodeReader(stdin, "stdin", strict, stderr)
 			if err != nil {
 				return nil, fmt.Errorf("failed to decode stdin: %w", err)
 			}
@@ -37,7 +43,7 @@ func LoadManifestFiles(paths []string, recursive bool, stdin io.Reader) ([]*unst
 		}
 
 		if !info.IsDir() {
-			objs, err := decodeFile(p)
+			objs, err := decodeFile(p, strict, stderr)
 			if err != nil {
 				return nil, err
 			}
@@ -50,7 +56,7 @@ func LoadManifestFiles(paths []string, recursive bool, stdin io.Reader) ([]*unst
 			return nil, err
 		}
 		for _, fp := range files {
-			objs, err := decodeFile(fp)
+			objs, err := decodeFile(fp, strict, stderr)
 			if err != nil {
 				return nil, err
 			}
@@ -61,14 +67,26 @@ func LoadManifestFiles(paths []string, recursive bool, stdin io.Reader) ([]*unst
 	return all, nil
 }
 
-func decodeFile(path string) ([]*unstructured.Unstructured, error) {
+func decodeReader(r io.Reader, source string, strict bool, stderr io.Writer) ([]*unstructured.Unstructured, error) {
+	var opts manifest.DecodeOptions
+	if !strict {
+		opts.OnSkipNonK8s = func(reason string) {
+			if stderr != nil {
+				_, _ = fmt.Fprintf(stderr, "Skipping %s: %s\n", source, reason)
+			}
+		}
+	}
+	return manifest.DecodeWithOptions(r, opts)
+}
+
+func decodeFile(path string, strict bool, stderr io.Writer) ([]*unstructured.Unstructured, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open %q: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
-	objs, err := manifest.Decode(f)
+	objs, err := decodeReader(f, path, strict, stderr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode %q: %w", path, err)
 	}
