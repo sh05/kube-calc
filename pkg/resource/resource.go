@@ -75,7 +75,7 @@ func AggregateWithOptions(podSpec map[string]interface{}, opts Options) (*Summar
 func processInitContainers(podSpec map[string]interface{}, s *Summary, opts Options) error {
 	containers, found, err := unstructured.NestedSlice(podSpec, "initContainers")
 	if err != nil {
-		return fmt.Errorf("initContainers取得エラー: %w", err)
+		return fmt.Errorf("failed to get initContainers: %w", err)
 	}
 	if !found {
 		return nil
@@ -111,7 +111,7 @@ func processInitContainers(podSpec map[string]interface{}, s *Summary, opts Opti
 func processRegularContainers(podSpec map[string]interface{}, s *Summary, opts Options) error {
 	containers, found, err := unstructured.NestedSlice(podSpec, "containers")
 	if err != nil {
-		return fmt.Errorf("containers取得エラー: %w", err)
+		return fmt.Errorf("failed to get containers: %w", err)
 	}
 	if !found {
 		return nil
