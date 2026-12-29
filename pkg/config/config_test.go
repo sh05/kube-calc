@@ -101,6 +101,22 @@ func TestParseValidationErrors(t *testing.T) {
   podSpecPath: spec//template/spec`,
 		},
 		{
+			name: "invalid replicasPath empty inner segment",
+			yaml: `- group: example.com
+  version: v1
+  kind: App
+  podSpecPath: spec/template/spec
+  replicasPath: spec//replicas`,
+		},
+		{
+			name: "invalid replicasPath slash only",
+			yaml: `- group: example.com
+  version: v1
+  kind: App
+  podSpecPath: spec/template/spec
+  replicasPath: "/"`,
+		},
+		{
 			name: "duplicate GVK",
 			yaml: `- group: example.com
   version: v1
@@ -141,5 +157,21 @@ func TestDefaultConfigPathAndLoadDefault(t *testing.T) {
 	}
 	if len(cfg.Rules) != 0 {
 		t.Errorf("expected empty config, got %d rules", len(cfg.Rules))
+	}
+}
+
+func TestReplicasFields(t *testing.T) {
+	cfg, err := Parse([]byte(`
+- group: argoproj.io
+  kind: Rollout
+  podSpecPath: spec/template/spec
+  replicasPath: /spec/replicas/
+`))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	want := []string{"spec", "replicas"}
+	if got := cfg.Rules[0].ReplicasFields(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ReplicasFields: got %v, want %v", got, want)
 	}
 }

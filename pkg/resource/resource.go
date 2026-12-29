@@ -402,3 +402,94 @@ func (s *Summary) Format() string {
 	}
 	return b.String()
 }
+
+// ResourceTotals represents aggregated resource requests and limits.
+type ResourceTotals struct {
+	Requests map[string]resource.Quantity
+	Limits   map[string]resource.Quantity
+}
+
+// MultiplyQuantity multiplies q by factor using binary exponentiation to preserve precision and format.
+func MultiplyQuantity(q resource.Quantity, factor int64) resource.Quantity {
+	if factor <= 0 {
+		var zero resource.Quantity
+		zero.Format = q.Format
+		return zero
+	}
+	if factor == 1 {
+		return q.DeepCopy()
+	}
+
+	var result resource.Quantity
+	result.Format = q.Format
+	addend := q.DeepCopy()
+	n := factor
+	for n > 0 {
+		if n&1 == 1 {
+			result.Add(addend)
+		}
+		n >>= 1
+		if n > 0 {
+			addend.Add(addend)
+		}
+	}
+	return result
+}
+
+// ScaleEffective returns effective requests and limits multiplied by replicas.
+func (s *Summary) ScaleEffective(replicas int64) ResourceTotals {
+	totals := ResourceTotals{
+		Requests: make(map[string]resource.Quantity, len(s.EffectiveRequests)),
+		Limits:   make(map[string]resource.Quantity, len(s.EffectiveLimits)),
+	}
+	for k, v := range s.EffectiveRequests {
+		totals.Requests[k] = MultiplyQuantity(v, replicas)
+	}
+	for k, v := range s.EffectiveLimits {
+		totals.Limits[k] = MultiplyQuantity(v, replicas)
+	}
+	return totals
+}
+
+// SumTotals sums multiple ResourceTotals into a single ResourceTotals.
+func SumTotals(items ...ResourceTotals) ResourceTotals {
+	out := ResourceTotals{
+		Requests: make(map[string]resource.Quantity),
+		Limits:   make(map[string]resource.Quantity),
+	}
+	for _, item := range items {
+		sumValues(out.Requests, item.Requests)
+		sumValues(out.Limits, item.Limits)
+	}
+	return out
+}
+
+// Format renders ResourceTotals in a deterministic sorted layout.
+func (t ResourceTotals) Format() string {
+	var b strings.Builder
+	keySet := make(map[string]struct{}, len(t.Requests)+len(t.Limits))
+	for k := range t.Requests {
+		keySet[k] = struct{}{}
+	}
+	for k := range t.Limits {
+		keySet[k] = struct{}{}
+	}
+
+	resources := make([]string, 0, len(keySet))
+	for k := range keySet {
+		resources = append(resources, k)
+	}
+	sort.Strings(resources)
+
+	for _, res := range resources {
+		fmt.Fprintf(&b, "%s:\n", res)
+		if _, exists := t.Requests[res]; exists {
+			fmt.Fprintf(&b, "  Requests: %s\n", formatQuantity(t.Requests, res))
+		}
+		if _, exists := t.Limits[res]; exists {
+			fmt.Fprintf(&b, "  Limits:   %s\n", formatQuantity(t.Limits, res))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}

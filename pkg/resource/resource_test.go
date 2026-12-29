@@ -751,3 +751,64 @@ func TestAggregateInvalidOverheadAndPodLevelResources(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiplyQuantity(t *testing.T) {
+	tests := []struct {
+		qty    string
+		factor int64
+		want   string
+	}{
+		{"250m", 0, "0"},
+		{"250m", 1, "250m"},
+		{"250m", 3, "750m"},
+		{"250m", 10, "2500m"},
+		{"64Mi", 3, "192Mi"},
+		{"1.5", 3, "4.5"},
+	}
+
+	for _, tc := range tests {
+		q := mustQty(t, tc.qty)
+		got := MultiplyQuantity(q, tc.factor)
+		want := mustQty(t, tc.want)
+		if got.Cmp(want) != 0 {
+			t.Errorf("MultiplyQuantity(%s, %d): got %s, want %s", tc.qty, tc.factor, got.String(), want.String())
+		}
+	}
+}
+
+func TestScaleEffectiveAndSumTotals(t *testing.T) {
+	deploySpec := map[string]interface{}{
+		"containers": []interface{}{
+			map[string]interface{}{
+				"name": "nginx",
+				"resources": map[string]interface{}{
+					"requests": map[string]interface{}{"cpu": "250m", "memory": "64Mi"},
+					"limits":   map[string]interface{}{"cpu": "500m", "memory": "128Mi"},
+				},
+			},
+		},
+	}
+	s, err := Aggregate(deploySpec)
+	if err != nil {
+		t.Fatalf("Aggregate failed: %v", err)
+	}
+
+	scaled3 := s.ScaleEffective(3)
+	assertQuantityMapEqual(t, "scaled3.Requests", scaled3.Requests, map[string]string{"cpu": "750m", "memory": "192Mi"})
+	assertQuantityMapEqual(t, "scaled3.Limits", scaled3.Limits, map[string]string{"cpu": "1500m", "memory": "384Mi"})
+
+	scaled0 := s.ScaleEffective(0)
+	assertQuantityMapEqual(t, "scaled0.Requests", scaled0.Requests, map[string]string{"cpu": "0", "memory": "0"})
+	assertQuantityMapEqual(t, "scaled0.Limits", scaled0.Limits, map[string]string{"cpu": "0", "memory": "0"})
+
+	grand := SumTotals(scaled3, s.ScaleEffective(2))
+	assertQuantityMapEqual(t, "grand.Requests", grand.Requests, map[string]string{"cpu": "1250m", "memory": "320Mi"})
+	assertQuantityMapEqual(t, "grand.Limits", grand.Limits, map[string]string{"cpu": "2500m", "memory": "640Mi"})
+
+	out := grand.Format()
+	for _, want := range []string{"Requests: 1250m", "Limits:   2500m", "Requests: 320Mi", "Limits:   640Mi"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("ResourceTotals.Format() missing %q:\n%s", want, out)
+		}
+	}
+}

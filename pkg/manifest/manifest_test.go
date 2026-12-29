@@ -362,3 +362,124 @@ func TestExtractPodSpecCustomResource(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractReplicas(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+- group: hogecustomresource
+  version: v1
+  kind: HogeDeployment
+  containerPath: spec/hoge/spec/template/spec
+  replicasPath: spec/replicas
+- group: example.com
+  version: v1
+  kind: NoReplicasCR
+  podSpecPath: spec/template/spec
+`))
+	if err != nil {
+		t.Fatalf("config.Parse failed: %v", err)
+	}
+	e := NewExtractorWithConfig(cfg)
+
+	tests := []struct {
+		name    string
+		obj     map[string]interface{}
+		want    ReplicaInfo
+		wantErr bool
+	}{
+		{
+			name: "Deployment with replicas 3",
+			obj: map[string]interface{}{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]interface{}{"name": "web"},
+				"spec":       map[string]interface{}{"replicas": int64(3)},
+			},
+			want: ReplicaInfo{Count: 3, HasSpec: true},
+		},
+		{
+			name: "Deployment with replicas 0",
+			obj: map[string]interface{}{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]interface{}{"name": "scaled-down"},
+				"spec":       map[string]interface{}{"replicas": int64(0)},
+			},
+			want: ReplicaInfo{Count: 0, HasSpec: true},
+		},
+		{
+			name: "StatefulSet with omitted replicas defaults to 1",
+			obj: map[string]interface{}{
+				"apiVersion": "apps/v1",
+				"kind":       "StatefulSet",
+				"metadata":   map[string]interface{}{"name": "db"},
+				"spec":       map[string]interface{}{},
+			},
+			want: ReplicaInfo{Count: 1, HasSpec: true},
+		},
+		{
+			name: "Deployment with negative replicas errors",
+			obj: map[string]interface{}{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata":   map[string]interface{}{"name": "bad"},
+				"spec":       map[string]interface{}{"replicas": int64(-1)},
+			},
+			wantErr: true,
+		},
+		{
+			name: "DaemonSet is per-node",
+			obj: map[string]interface{}{
+				"apiVersion": "apps/v1",
+				"kind":       "DaemonSet",
+				"metadata":   map[string]interface{}{"name": "agent"},
+			},
+			want: ReplicaInfo{Count: 1, PerNode: true},
+		},
+		{
+			name: "Pod defaults to 1 without HasSpec",
+			obj: map[string]interface{}{
+				"apiVersion": "v1",
+				"kind":       "Pod",
+				"metadata":   map[string]interface{}{"name": "p"},
+			},
+			want: ReplicaInfo{Count: 1},
+		},
+		{
+			name: "CR with replicasPath",
+			obj: map[string]interface{}{
+				"apiVersion": "hogecustomresource/v1",
+				"kind":       "HogeDeployment",
+				"metadata":   map[string]interface{}{"name": "cr"},
+				"spec":       map[string]interface{}{"replicas": int64(4)},
+			},
+			want: ReplicaInfo{Count: 4, HasSpec: true},
+		},
+		{
+			name: "CR without replicasPath defaults to 1",
+			obj: map[string]interface{}{
+				"apiVersion": "example.com/v1",
+				"kind":       "NoReplicasCR",
+				"metadata":   map[string]interface{}{"name": "cr-no-rep"},
+			},
+			want: ReplicaInfo{Count: 1},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := e.ExtractReplicas(&unstructured.Unstructured{Object: tc.obj})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

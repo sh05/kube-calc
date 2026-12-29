@@ -36,7 +36,16 @@ func (r CustomResourceRule) EffectivePodSpecPath() string {
 
 // PodSpecFields splits the slash-delimited PodSpec path into field names for unstructured.NestedMap.
 func (r CustomResourceRule) PodSpecFields() []string {
-	trimmed := strings.Trim(r.EffectivePodSpecPath(), "/")
+	return splitPath(r.EffectivePodSpecPath())
+}
+
+// ReplicasFields splits the slash-delimited ReplicasPath into field names for unstructured.NestedInt64.
+func (r CustomResourceRule) ReplicasFields() []string {
+	return splitPath(r.ReplicasPath)
+}
+
+func splitPath(raw string) []string {
+	trimmed := strings.Trim(raw, "/")
 	if trimmed == "" {
 		return nil
 	}
@@ -66,13 +75,12 @@ func Parse(data []byte) (*Config, error) {
 		}
 
 		rawPath := rule.EffectivePodSpecPath()
-		trimmed := strings.Trim(rawPath, "/")
-		if trimmed == "" {
-			return nil, fmt.Errorf("rule[%d] (%s): containerPath or podSpecPath is required", i, rule.Kind)
+		if err := validatePath(rawPath); err != nil {
+			return nil, fmt.Errorf("rule[%d] (%s): invalid path %q: %w", i, rule.Kind, rawPath, err)
 		}
-		for _, seg := range strings.Split(trimmed, "/") {
-			if strings.TrimSpace(seg) == "" {
-				return nil, fmt.Errorf("rule[%d] (%s): invalid path %q contains empty segment", i, rule.Kind, rawPath)
+		if rule.ReplicasPath != "" {
+			if err := validatePath(rule.ReplicasPath); err != nil {
+				return nil, fmt.Errorf("rule[%d] (%s): invalid replicasPath %q: %w", i, rule.Kind, rule.ReplicasPath, err)
 			}
 		}
 
@@ -84,6 +92,19 @@ func Parse(data []byte) (*Config, error) {
 	}
 
 	return &Config{Rules: rules}, nil
+}
+
+func validatePath(rawPath string) error {
+	trimmed := strings.Trim(rawPath, "/")
+	if trimmed == "" {
+		return errors.New("path must not be empty")
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if strings.TrimSpace(seg) == "" {
+			return errors.New("path contains empty segment")
+		}
+	}
+	return nil
 }
 
 // LoadFile reads and parses a CR configuration file from path.

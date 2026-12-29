@@ -37,6 +37,54 @@ func NewExtractorWithConfig(cfg *config.Config) *Extractor {
 	return &Extractor{cfg: cfg}
 }
 
+// ReplicaInfo describes the replica multiplier for a Kubernetes workload.
+type ReplicaInfo struct {
+	Count   int64
+	HasSpec bool
+	PerNode bool
+}
+
+var replicaScaledKinds = map[string]bool{
+	"Deployment":            true,
+	"StatefulSet":           true,
+	"ReplicaSet":            true,
+	"ReplicationController": true,
+}
+
+// ExtractReplicas returns replica scaling metadata for supported workload and configured custom resource objects.
+func (e *Extractor) ExtractReplicas(obj *unstructured.Unstructured) (ReplicaInfo, error) {
+	if e.cfg != nil {
+		if rule, matched := e.cfg.Match(obj.GroupVersionKind()); matched {
+			if rule.ReplicasPath == "" {
+				return ReplicaInfo{Count: 1}, nil
+			}
+			return readReplicasField(obj, rule.ReplicasFields())
+		}
+	}
+
+	if obj.GetKind() == "DaemonSet" {
+		return ReplicaInfo{Count: 1, PerNode: true}, nil
+	}
+	if replicaScaledKinds[obj.GetKind()] {
+		return readReplicasField(obj, []string{"spec", "replicas"})
+	}
+	return ReplicaInfo{Count: 1}, nil
+}
+
+func readReplicasField(obj *unstructured.Unstructured, fields []string) (ReplicaInfo, error) {
+	val, found, err := unstructured.NestedInt64(obj.Object, fields...)
+	if err != nil {
+		return ReplicaInfo{}, fmt.Errorf("failed to extract replicas for %s/%s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	if !found {
+		return ReplicaInfo{Count: 1, HasSpec: true}, nil
+	}
+	if val < 0 {
+		return ReplicaInfo{}, fmt.Errorf("invalid negative replicas %d for %s/%s", val, obj.GetKind(), obj.GetName())
+	}
+	return ReplicaInfo{Count: val, HasSpec: true}, nil
+}
+
 // ExtractPodSpec returns the PodSpec map for supported workload and configured custom resource objects.
 func (e *Extractor) ExtractPodSpec(obj *unstructured.Unstructured) (map[string]interface{}, error) {
 	var (
