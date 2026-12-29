@@ -1,72 +1,75 @@
-# kubectl-container-resource-aggregator
+# kube-calc
 
-[![CI](https://github.com/sh05/kubectl-container-resource-aggregator/actions/workflows/ci.yml/badge.svg)](https://github.com/sh05/kubectl-container-resource-aggregator/actions/workflows/ci.yml)
+[![CI](https://github.com/sh05/kube-calc/actions/workflows/ci.yml/badge.svg)](https://github.com/sh05/kube-calc/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-A lightweight Kubernetes manifest parser and `kubectl` plugin that aggregates container `resources.requests` and `resources.limits` into effective Pod-level and workload-level totals.
+A lightweight CLI parser (and optional `kubectl calc` plugin) that parses Kubernetes manifests and accurately calculates CPU, memory, and extended resource `requests` and `limits`.
 
-Designed as a pure offline/Unix-pipe tool: it requires **no kubeconfig, no cluster credentials, and no RBAC permissions**. Pipe manifests directly from `kubectl get -o yaml`, `helm template`, or `kustomize build`, or pass local files and directories with `-f`.
+## Why `kube-calc`?
+
+`kubectl get -o yaml` combined with `jq` or `yq` falls short when calculating Kubernetes compute resources:
+
+- **Unit arithmetic**: `jq`/`yq` cannot add or compare `250m` with `1`, or `128Mi` with `1Gi`.
+- **Pod semantics**: Effective Pod resources are not a simple sum of containers. You have to account for regular `initContainers`, Native Sidecars (`restartPolicy: Always`, KEP-753), Pod-level `spec.resources` (KEP-2837), and `spec.overhead`.
+- **Workloads & CRDs**: Extracting PodSpecs and multiplying by `spec.replicas` differs across `Pod`, `Deployment`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, and Custom Resources like Argo Rollouts.
+
+`kube-calc` fills the gap between `kubectl get` / `helm template` / `kustomize build` and `jq` / spreadsheets / PR reviews—built on Go's `k8s.io/apimachinery/pkg/api/resource` with **no kubeconfig, no cluster credentials, and no RBAC permissions required**.
 
 ## Features
 
-- **Zero cluster dependencies**: Pure manifest parser with only 3 direct Go dependencies (`cobra`, `k8s.io/apimachinery`, `sigs.k8s.io/yaml`).
-- **Multi-document YAML & `List` support**: Handles `---` streams, empty/comment-only documents, `kind: List`, and `*List` (`DeploymentList`, `PodList`, etc.) recursively. Non-Kubernetes YAML files (such as `values.yaml` or CR config lists) are skipped in default mode during recursive directory scans.
+- **Pure offline / Unix-pipe CLI**: Only 3 direct Go dependencies (`cobra`, `k8s.io/apimachinery`, `sigs.k8s.io/yaml`). Ships as both standalone `kube-calc` and `kubectl-calc` plugin (`kubectl calc`).
+- **Multi-document YAML & `List` support**: Handles `---` streams, empty/comment-only documents, `kind: List`, and `*List` recursively. Non-Kubernetes YAML files (`values.yaml`, CR config lists) are skipped cleanly with a single summary line on stderr (use `-v/--verbose` for per-object details).
 - **Built-in Kubernetes workloads** (matched by `(Group, Kind)` so CRDs reusing built-in Kind names are not misclassified):
   - `Pod` (`""/Pod`: `spec`)
   - `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet` (`apps/*`, `extensions/*`: `spec.template.spec`)
   - `ReplicationController` (`""/ReplicationController`: `spec.template.spec`)
   - `Job` (`batch/Job`: `spec.template.spec`)
   - `CronJob` (`batch/CronJob`: `spec.jobTemplate.spec.template.spec`)
-- **Modern Pod resource semantics**:
-  - Regular `initContainers` (sequential peak)
-  - Native Sidecar containers (`initContainers[].restartPolicy: Always`, KEP-753)
-  - Pod-level `spec.resources` overrides (KEP-2837)
-  - RuntimeClass `spec.overhead`
-  - Optional `limits` → `requests` defaulting (`--default-requests-from-limits`)
-- **Replica scaling, filtering, sorting & Grand Total**: Multiplies per-Pod effective resources by `spec.replicas` (defaulting to `1`, preserving explicit `0`, treating `DaemonSet` as `per-node`), with `--total`, `-n/--namespace`, `--kind`, `--sort-by`, and `--detail`.
-- **Custom Resource (CR) support**: Map arbitrary GVKs (including version wildcards) to custom `podSpecPath` and optional `replicasPath` via YAML config.
-- **Structured outputs**: `table` (default), `json`, and `yaml`.
+- **Modern Pod resource semantics**: Regular `initContainers`, Native Sidecars (KEP-753), Pod-level `spec.resources` (KEP-2837), `spec.overhead`, and optional `--default-requests-from-limits`.
+- **Multiple output formats**: Compact `table` (default), `wide`, `json` / `yaml` (with normalized `value` and `milliValue` fields for `jq`), `markdown` (`md`), and RFC 4180 `csv`.
+- **Flexible analysis**: `--per-pod`, `--detail`, `--cpu-unit`, `--memory-unit`, `--group-by namespace`, `--sort-by`, `-n/--namespace`, `--kind`, and `--total`.
 
 ## Installation
 
 ### `go install`
 
 ```bash
-go install github.com/sh05/kubectl-container-resource-aggregator/cmd/kubectl-container_resource_aggregator@latest
+# Standalone CLI (primary)
+go install github.com/sh05/kube-calc/cmd/kube-calc@latest
+
+# Optional kubectl plugin (`kubectl calc`)
+go install github.com/sh05/kube-calc/cmd/kubectl-calc@latest
 ```
 
-Make sure `$(go env GOPATH)/bin` is in your `PATH`. Because the binary name uses underscores for hyphens inside the plugin name (`kubectl-container_resource_aggregator`), Kubernetes automatically recognizes it as:
-
-```bash
-kubectl container-resource-aggregator --help
-```
+Make sure `$(go env GOPATH)/bin` is in your `PATH`.
 
 ### Build from source
 
 ```bash
-git clone https://github.com/sh05/kubectl-container-resource-aggregator.git
-cd kubectl-container-resource-aggregator
-make install
+git clone https://github.com/sh05/kube-calc.git
+cd kube-calc
+make install   # installs both kube-calc and kubectl-calc
 ```
 
 ### Krew (template)
 
-A Krew plugin manifest template is provided at [plugins/container-resource-aggregator.yaml](plugins/container-resource-aggregator.yaml) for future Krew index distribution.
+A Krew plugin manifest template for `kubectl calc` is provided at [plugins/calc.yaml](plugins/calc.yaml).
 
 ## Usage
 
-### Pipe from live cluster, Helm, or Kustomize
-
 ```bash
-# Live cluster via kubectl pipe (no credentials needed by this plugin)
-kubectl get deploy,sts,ds -A -o yaml | kubectl container-resource-aggregator --total
+# Live cluster via kubectl pipe (no credentials needed by kube-calc)
+kubectl get deploy,sts,ds -A -o yaml | kube-calc --total
 
-# Helm chart rendering
-helm template my-release ./chart | kubectl container-resource-aggregator --total
+# Or invoke via the kubectl plugin
+kubectl get deploy -A -o yaml | kubectl calc --total
 
-# Kustomize build
-kustomize build overlays/prod | kubectl container-resource-aggregator --total -o json
+# Helm chart rendering to Markdown for PR comments
+helm template my-release ./chart | kube-calc --group-by namespace --total -o md
+
+# Kustomize build to jq-ready JSON
+kustomize build overlays/prod | kube-calc --total -o json
 ```
 
 ### Flags
@@ -76,45 +79,65 @@ kustomize build overlays/prod | kubectl container-resource-aggregator --total -o
 | `-f, --filename` | stdin | Manifest files, directories, or `-` for stdin (repeatable) |
 | `-R, --recursive` | `false` | Recurse into directories specified with `-f`/`--filename` |
 | `-c, --config` | XDG default | Path to custom resource config file |
-| `-o, --output` | `table` | Output format: `table`, `json`, or `yaml` |
+| `-o, --output` | `table` | Output format: `table`, `wide`, `json`, `yaml`, `markdown` (`md`), `csv` |
 | `--detail` | `false` | Show detailed resource breakdown (`initContainers`, sidecars, containers, pod-level, overhead) |
+| `--per-pod` | `false` | Display per-pod effective resources instead of replica-scaled workload totals |
+| `--cpu-unit` | `raw` | CPU unit for table/markdown output: `raw`, `auto`, `milli`, `core` |
+| `--memory-unit` | `raw` | Memory unit for table/markdown output: `raw`, `auto`, `Mi`, `Gi`, `bytes` |
+| `--group-by` | `""` | Group aggregated results by: `namespace` |
 | `-n, --namespace` | `""` | Filter workloads by `metadata.namespace` |
 | `--kind` | `""` | Filter workloads by resource `Kind` (case-insensitive) |
-| `--sort-by` | `""` | Sort workloads by: `name`, `cpu-requests`, `memory-requests`, `cpu-limits`, or `memory-limits` |
+| `--sort-by` | `""` | Sort workloads by: `name`, `cpu-requests`, `memory-requests`, `cpu-limits`, `memory-limits` |
 | `--total` | `false` | Include a grand total across all aggregated workloads |
 | `--strict` | `false` | Return an error on unsupported resource kinds or non-Kubernetes YAML instead of skipping |
+| `-v, --verbose` | `false` | Print per-object skip reasons to stderr |
 | `--default-requests-from-limits` | `false` | Default missing container/pod-level requests to their limits |
 | `--exclude-overhead` | `false` | Exclude Pod `spec.overhead` from effective resources |
 | `--version` | - | Print version information |
 
-## Examples
+## Examples & `jq` Recipes
 
-Sample manifests and CR config live under [`examples/`](examples/). All outputs below were captured directly by running the installed `kubectl` plugin against those files.
+Sample manifests and CR config live under [`examples/`](examples/). All outputs below were captured verbatim from running `kube-calc` / `kubectl calc`.
 
-### 1. Multi-document YAML with `--total`
-
-[`examples/basic-deployment.yaml`](examples/basic-deployment.yaml) mixes `Service`, `ConfigMap`, `Deployment` (`replicas: 3`), and `DaemonSet`.
+### 1. Compact table with `--total` (and `kubectl calc`)
 
 ```bash
-kubectl container-resource-aggregator -f examples/basic-deployment.yaml --total
+kube-calc -f examples/basic-deployment.yaml --total
+# Same output via kubectl plugin:
+# kubectl calc -f examples/basic-deployment.yaml --total
 ```
 
 ```text
-Skipping Service/web: unsupported resource kind: Service
-Skipping ConfigMap/web-config: unsupported resource kind: ConfigMap
-NAMESPACE    WORKLOAD             REPLICAS  POD REQUESTS            POD LIMITS              TOTAL REQUESTS          TOTAL LIMITS
-prod         Deployment/web       3         cpu=250m, memory=128Mi  cpu=500m, memory=256Mi  cpu=750m, memory=384Mi  cpu=1500m, memory=768Mi
-kube-system  DaemonSet/log-agent  per-node  cpu=100m, memory=200Mi  memory=200Mi            cpu=100m, memory=200Mi  memory=200Mi
--            TOTAL                -         -                       -                       cpu=850m, memory=584Mi  cpu=1500m, memory=968Mi
+NAMESPACE    WORKLOAD             REPLICAS  CPU (REQ/LIM)  MEM (REQ/LIM)
+prod         Deployment/web       3         750m / 1500m   384Mi / 768Mi
+kube-system  DaemonSet/log-agent  per-node  100m / -       200Mi / 200Mi
+-            TOTAL                -         850m / 1500m   584Mi / 968Mi
 Note: TOTAL counts DaemonSet workloads as 1 pod (per-node).
+Skipped 2 non-workload document(s) (use -v/--verbose for details)
 ```
 
-### 2. Native Sidecar (KEP-753) and `spec.overhead` breakdown with `--detail`
-
-[`examples/native-sidecar-pod.yaml`](examples/native-sidecar-pod.yaml) defines `envoy-sidecar` (`restartPolicy: Always`), `db-migrate` (regular init container), `api` (main container), and Pod `overhead`.
+### 2. Recursive scan, Custom Resource (`Rollout`), sorting, and unit normalization
 
 ```bash
-kubectl container-resource-aggregator -f examples/native-sidecar-pod.yaml --detail
+kube-calc -f examples/ -R -c examples/custom-resources/cr-config.yaml --total --sort-by cpu-requests --cpu-unit auto --memory-unit auto
+```
+
+```text
+NAMESPACE    WORKLOAD              REPLICAS  CPU (REQ/LIM)  MEM (REQ/LIM)    OTHER
+ml           Pod/inference-worker  1         2 / 4          4Gi / 8Gi        nvidia.com/gpu=1/1
+prod         Rollout/checkout      4         2 / 4          2Gi / 4Gi        -
+prod         Deployment/web        3         750m / 1.5     384Mi / 768Mi    -
+prod         Pod/payment-api       1         550m / 1.05    352Mi / 672Mi    -
+kube-system  DaemonSet/log-agent   per-node  100m / -       200Mi / 200Mi    -
+-            TOTAL                 -         5.4 / 10.55    6.91Gi / 13.6Gi  nvidia.com/gpu=1/1
+Note: TOTAL counts DaemonSet workloads as 1 pod (per-node).
+Skipped 3 non-workload document(s) (use -v/--verbose for details)
+```
+
+### 3. Native Sidecar (KEP-753) and `spec.overhead` breakdown with `--detail`
+
+```bash
+kube-calc -f examples/native-sidecar-pod.yaml --detail
 ```
 
 ```text
@@ -122,22 +145,22 @@ prod/Pod/payment-api (replicas=1):
 cpu:
   InitMax Requests: 500m
   Sidecar Requests: 100m
-  Total Requests:   300m
+  Container Requests: 300m
   Effective Request: 550m
   InitMax Limits:   1
   Sidecar Limits:   200m
-  Total Limits:     600m
+  Container Limits:   600m
   Effective Limit:  1050m
   Overhead:         50m
 
 memory:
   InitMax Requests: 320Mi
   Sidecar Requests: 64Mi
-  Total Requests:   256Mi
+  Container Requests: 256Mi
   Effective Request: 352Mi
   InitMax Limits:   640Mi
   Sidecar Limits:   128Mi
-  Total Limits:     512Mi
+  Container Limits:   512Mi
   Effective Limit:  672Mi
   Overhead:         32Mi
 
@@ -151,32 +174,27 @@ memory:
   Limits:   672Mi
 ```
 
-### 3. Recursive directory scan, Custom Resource (`Rollout`), and `--sort-by`
-
-Scans all of `examples/` recursively using [`examples/custom-resources/cr-config.yaml`](examples/custom-resources/cr-config.yaml) (which is itself automatically skipped as non-Kubernetes YAML) and sorts workloads numerically descending by total CPU requests. Includes [`examples/pod-level-resources.yaml`](examples/pod-level-resources.yaml) (KEP-2837) and [`examples/custom-resources/argo-rollout.yaml`](examples/custom-resources/argo-rollout.yaml).
+### 4. Namespace rollup as Markdown (`--group-by namespace -o md`)
 
 ```bash
-kubectl container-resource-aggregator -f examples/ -R -c examples/custom-resources/cr-config.yaml --total --sort-by cpu-requests
+kube-calc -f examples/ -R -c examples/custom-resources/cr-config.yaml --group-by namespace --total -o md
 ```
 
-```text
-Skipping examples/custom-resources/cr-config.yaml: not a Kubernetes object
-Skipping Service/web: unsupported resource kind: Service
-Skipping ConfigMap/web-config: unsupported resource kind: ConfigMap
-NAMESPACE    WORKLOAD              REPLICAS  POD REQUESTS                         POD LIMITS                           TOTAL REQUESTS                              TOTAL LIMITS
-ml           Pod/inference-worker  1         cpu=2, memory=4Gi, nvidia.com/gpu=1  cpu=4, memory=8Gi, nvidia.com/gpu=1  cpu=2, memory=4Gi, nvidia.com/gpu=1         cpu=4, memory=8Gi, nvidia.com/gpu=1
-prod         Rollout/checkout      4         cpu=500m, memory=512Mi               cpu=1, memory=1Gi                    cpu=2, memory=2Gi                           cpu=4, memory=4Gi
-prod         Deployment/web        3         cpu=250m, memory=128Mi               cpu=500m, memory=256Mi               cpu=750m, memory=384Mi                      cpu=1500m, memory=768Mi
-prod         Pod/payment-api       1         cpu=550m, memory=352Mi               cpu=1050m, memory=672Mi              cpu=550m, memory=352Mi                      cpu=1050m, memory=672Mi
-kube-system  DaemonSet/log-agent   per-node  cpu=100m, memory=200Mi               memory=200Mi                         cpu=100m, memory=200Mi                      memory=200Mi
--            TOTAL                 -         -                                    -                                    cpu=5400m, memory=7080Mi, nvidia.com/gpu=1  cpu=10550m, memory=13928Mi, nvidia.com/gpu=1
-Note: TOTAL counts DaemonSet workloads as 1 pod (per-node).
+```markdown
+| NAMESPACE | WORKLOADS | CPU (REQ/LIM) | MEM (REQ/LIM) | OTHER |
+| --- | ---: | --- | --- | --- |
+| kube-system | 1* | 100m / - | 200Mi / 200Mi | - |
+| ml | 1 | 2 / 4 | 4Gi / 8Gi | nvidia.com/gpu=1/1 |
+| prod | 3 | 3300m / 6550m | 2784Mi / 5536Mi | - |
+| **TOTAL** | - | **5400m / 10550m** | **7080Mi / 13928Mi** | **nvidia.com/gpu=1/1** |
+
+Note: `*` indicates namespace includes DaemonSet workload(s) counted as 1 pod (per-node).
 ```
 
-### 4. Structured JSON output with `--detail`
+### 5. `jq`-ready JSON with normalized numeric values (`value` / `milliValue`)
 
 ```bash
-kubectl container-resource-aggregator -f examples/custom-resources/argo-rollout.yaml -c examples/custom-resources/cr-config.yaml -o json --detail
+kube-calc -f examples/custom-resources/argo-rollout.yaml -c examples/custom-resources/cr-config.yaml -o json --detail
 ```
 
 ```json
@@ -189,34 +207,132 @@ kubectl container-resource-aggregator -f examples/custom-resources/argo-rollout.
       "name": "checkout",
       "replicas": 4,
       "podRequests": {
-        "cpu": "500m",
-        "memory": "512Mi"
+        "cpu": {
+          "raw": "500m",
+          "value": 0.5,
+          "milliValue": 500
+        },
+        "memory": {
+          "raw": "512Mi",
+          "value": 536870912,
+          "milliValue": 536870912000
+        }
       },
       "podLimits": {
-        "cpu": "1",
-        "memory": "1Gi"
+        "cpu": {
+          "raw": "1",
+          "value": 1,
+          "milliValue": 1000
+        },
+        "memory": {
+          "raw": "1Gi",
+          "value": 1073741824,
+          "milliValue": 1073741824000
+        }
       },
-      "totalRequests": {
-        "cpu": "2",
-        "memory": "2Gi"
+      "workloadRequests": {
+        "cpu": {
+          "raw": "2",
+          "value": 2,
+          "milliValue": 2000
+        },
+        "memory": {
+          "raw": "2Gi",
+          "value": 2147483648,
+          "milliValue": 2147483648000
+        }
       },
-      "totalLimits": {
-        "cpu": "4",
-        "memory": "4Gi"
+      "workloadLimits": {
+        "cpu": {
+          "raw": "4",
+          "value": 4,
+          "milliValue": 4000
+        },
+        "memory": {
+          "raw": "4Gi",
+          "value": 4294967296,
+          "milliValue": 4294967296000
+        }
       },
       "breakdown": {
         "containerRequests": {
-          "cpu": "500m",
-          "memory": "512Mi"
+          "cpu": {
+            "raw": "500m",
+            "value": 0.5,
+            "milliValue": 500
+          },
+          "memory": {
+            "raw": "512Mi",
+            "value": 536870912,
+            "milliValue": 536870912000
+          }
         },
         "containerLimits": {
-          "cpu": "1",
-          "memory": "1Gi"
+          "cpu": {
+            "raw": "1",
+            "value": 1,
+            "milliValue": 1000
+          },
+          "memory": {
+            "raw": "1Gi",
+            "value": 1073741824,
+            "milliValue": 1073741824000
+          }
         }
       }
     }
   ]
 }
+```
+
+#### `jq` recipes
+
+Filter workloads requesting at least `750m` CPU:
+
+```bash
+kube-calc -f examples/ -R -c examples/custom-resources/cr-config.yaml --total -o json | \
+  jq '.workloads[] | select(.workloadRequests.cpu.milliValue >= 750) | {workload: "\(.namespace)/\(.kind)/\(.name)", cpuMilli: .workloadRequests.cpu.milliValue, memBytes: .workloadRequests.memory.value}'
+```
+
+```json
+{
+  "workload": "prod/Deployment/web",
+  "cpuMilli": 750,
+  "memBytes": 402653184
+}
+{
+  "workload": "prod/Rollout/checkout",
+  "cpuMilli": 2000,
+  "memBytes": 2147483648
+}
+{
+  "workload": "ml/Pod/inference-worker",
+  "cpuMilli": 2000,
+  "memBytes": 4294967296
+}
+```
+
+Fail CI if total requested CPU exceeds 8 cores (`8000m`):
+
+```bash
+kube-calc -f examples/ -R -c examples/custom-resources/cr-config.yaml --total -o json | \
+  jq -e '.grandTotal.requests.cpu.milliValue <= 8000'
+```
+
+### 6. CSV export (`-o csv`)
+
+```bash
+kube-calc -f examples/ -R -c examples/custom-resources/cr-config.yaml -o csv --total
+```
+
+```csv
+namespace,kind,name,replicas,per_node,cpu_request,cpu_request_milli,cpu_limit,cpu_limit_milli,memory_request,memory_request_bytes,memory_limit,memory_limit_bytes,other_requests,other_limits
+prod,Deployment,web,3,false,750m,750,1500m,1500,384Mi,402653184,768Mi,805306368,,
+kube-system,DaemonSet,log-agent,1,true,100m,100,,,200Mi,209715200,200Mi,209715200,,
+prod,Rollout,checkout,4,false,2,2000,4,4000,2Gi,2147483648,4Gi,4294967296,,
+prod,Pod,payment-api,1,false,550m,550,1050m,1050,352Mi,369098752,672Mi,704643072,,
+ml,Pod,inference-worker,1,false,2,2000,4,4000,4Gi,4294967296,8Gi,8589934592,nvidia.com/gpu=1,nvidia.com/gpu=1
+,TOTAL,,,true,5400m,5400,10550m,10550,7080Mi,7423918080,13928Mi,14604566528,nvidia.com/gpu=1,nvidia.com/gpu=1
 ```
 
 ## Effective Resource Calculation
@@ -241,9 +357,7 @@ kubectl container-resource-aggregator -f examples/custom-resources/argo-rollout.
 
 ## Custom Resource Configuration
 
-By default, the plugin loads `$XDG_CONFIG_HOME/kubectl-container-resource-aggregator/config.yaml` (falling back to `~/.config/kubectl-container-resource-aggregator/config.yaml`) if it exists. Override with `-c / --config`.
-
-### Schema
+By default, `kube-calc` loads `$XDG_CONFIG_HOME/kube-calc/config.yaml` (falling back to `~/.config/kube-calc/config.yaml`) if it exists. Override with `-c / --config`.
 
 Each list item supports:
 
@@ -261,7 +375,7 @@ See [`examples/custom-resources/cr-config.yaml`](examples/custom-resources/cr-co
 make vet      # go vet ./...
 make test     # go test -race -cover ./...
 make lint     # golangci-lint run ./...
-make build    # builds bin/kubectl-container_resource_aggregator
+make build    # builds bin/kube-calc and bin/kubectl-calc
 ```
 
 ## License
