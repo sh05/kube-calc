@@ -1,0 +1,42 @@
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: container-resource-aggregator
+spec:
+  version: "v0.1.0"
+  homepage: https://github.com/sh05/kubectl-container-resource-aggregator
+  shortDescription: Aggregate container resource requests and limits across manifests
+  description: |
+    Parses Kubernetes manifests from stdin, files, or directories and aggregates
+    container requests and limits into effective Pod-level and workload-level
+    totals, including Native Sidecar (KEP-753), Pod-level resources (KEP-2837),
+    spec.overhead, replica scaling, and configurable Custom Resources.
+  platforms:
+    - selector:
+        matchLabels:
+          os: linux
+          arch: amd64
+      uri: https://github.com/sh05/kubectl-container-resource-aggregator/releases/download/v0.1.0/kubectl-container-resource-aggregator_0.1.0_linux_amd64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-container_resource_aggregator
+    - selector:
+        matchLabels:
+          os: linux
+          arch: arm64
+      uri: https://github.com/sh05/kubectl-container-resource-aggregator/releases/download/v0.1.0/kubectl-container-resource-aggregator_0.1.0_linux_arm64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-container_resource_aggregator
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: amd64
+      uri: https://github.com/sh05/kubectl-container-resource-aggregator/releases/download/v0.1.0/kubectl-container-resource-aggregator_0.1.0_darwin_amd64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-container_resource_aggregator
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: arm64
+      uri: https://github.com/sh05/kubectl-container-resource-aggregator/releases/download/v0.1.0/kubectl-container-resource-aggregator_0.1.0_darwin_arm64.tar.gz
+      sha256: "REPLACE_WITH_SHA256"
+      bin: kubectl-container_resource_aggregator
