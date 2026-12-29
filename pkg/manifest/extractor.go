@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -22,16 +23,37 @@ var builtinPodSpecPaths = map[string][]string{
 }
 
 // Extractor extracts a PodSpec map from Kubernetes unstructured objects.
-type Extractor struct{}
+type Extractor struct {
+	cfg *config.Config
+}
 
 // NewExtractor returns an Extractor configured with built-in Kubernetes workload paths.
 func NewExtractor() *Extractor {
-	return &Extractor{}
+	return NewExtractorWithConfig(nil)
 }
 
-// ExtractPodSpec returns the PodSpec map for supported workload objects.
+// NewExtractorWithConfig returns an Extractor that checks custom resource rules before built-in paths.
+func NewExtractorWithConfig(cfg *config.Config) *Extractor {
+	return &Extractor{cfg: cfg}
+}
+
+// ExtractPodSpec returns the PodSpec map for supported workload and configured custom resource objects.
 func (e *Extractor) ExtractPodSpec(obj *unstructured.Unstructured) (map[string]interface{}, error) {
-	fields, ok := builtinPodSpecPaths[obj.GetKind()]
+	var (
+		fields []string
+		ok     bool
+	)
+
+	if e.cfg != nil {
+		if rule, matched := e.cfg.Match(obj.GroupVersionKind()); matched {
+			fields = rule.PodSpecFields()
+			ok = true
+		}
+	}
+
+	if !ok {
+		fields, ok = builtinPodSpecPaths[obj.GetKind()]
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, obj.GetKind())
 	}

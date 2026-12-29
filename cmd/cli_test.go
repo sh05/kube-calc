@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
 )
 
 func TestRunTestdataManifests(t *testing.T) {
@@ -40,7 +42,7 @@ func TestRunTestdataManifests(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			if err := run(bytes.NewReader(data), &stdout, &stderr, true); err != nil {
+			if err := run(bytes.NewReader(data), &stdout, &stderr, nil, true); err != nil {
 				t.Fatalf("run failed: %v", err)
 			}
 			out := stdout.String()
@@ -95,7 +97,7 @@ spec:
 
 	t.Run("non-strict skips Service and processes workloads", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if err := run(strings.NewReader(input), &stdout, &stderr, false); err != nil {
+		if err := run(strings.NewReader(input), &stdout, &stderr, nil, false); err != nil {
 			t.Fatalf("run failed: %v", err)
 		}
 		if !strings.Contains(stdout.String(), "Deployment/web") {
@@ -111,8 +113,42 @@ spec:
 
 	t.Run("strict fails on Service", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if err := run(strings.NewReader(input), &stdout, &stderr, true); err == nil {
+		if err := run(strings.NewReader(input), &stdout, &stderr, nil, true); err == nil {
 			t.Fatal("expected error in strict mode, got nil")
 		}
 	})
+}
+
+func TestRunCustomResourceWithConfig(t *testing.T) {
+	cfgPath := filepath.Join("..", "testdata", "config", "cr-path.yaml")
+	cfg, err := config.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFile failed: %v", err)
+	}
+
+	manifestPath := filepath.Join("..", "testdata", "manifests", "cr-based-on-deployment.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(bytes.NewReader(data), &stdout, &stderr, cfg, true); err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"HogeDeployment/nginx-hoge-deployment",
+		"Effective Request: 250m",
+		"Effective Limit:  500m",
+		"Effective Request: 64Mi",
+		"Effective Limit:  128Mi",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout missing %q:\n%s", want, out)
+		}
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("expected empty stderr, got: %s", stderr.String())
+	}
 }

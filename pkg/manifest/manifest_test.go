@@ -1,10 +1,16 @@
 package manifest
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sh05/kubectl-container-resource-aggregator/pkg/config"
+	"github.com/sh05/kubectl-container-resource-aggregator/pkg/resource"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -299,4 +305,60 @@ func TestExtractPodSpecErrors(t *testing.T) {
 			t.Fatalf("expected missing PodSpec error, not ErrUnsupportedKind: %v", err)
 		}
 	})
+}
+
+func TestExtractPodSpecCustomResource(t *testing.T) {
+	cfgPath := filepath.Join("..", "..", "testdata", "config", "cr-path.yaml")
+	cfg, err := config.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFile failed: %v", err)
+	}
+
+	manifestPath := filepath.Join("..", "..", "testdata", "manifests", "cr-based-on-deployment.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+
+	objs, err := Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("got %d objects, want 1", len(objs))
+	}
+
+	e := NewExtractorWithConfig(cfg)
+	podSpec, err := e.ExtractPodSpec(objs[0])
+	if err != nil {
+		t.Fatalf("ExtractPodSpec failed: %v", err)
+	}
+
+	summary, err := resource.Aggregate(podSpec)
+	if err != nil {
+		t.Fatalf("Aggregate failed: %v", err)
+	}
+
+	checks := []struct {
+		name string
+		got  map[string]k8sresource.Quantity
+		key  string
+		want string
+	}{
+		{"EffectiveRequests", summary.EffectiveRequests, "cpu", "250m"},
+		{"EffectiveRequests", summary.EffectiveRequests, "memory", "64Mi"},
+		{"EffectiveLimits", summary.EffectiveLimits, "cpu", "500m"},
+		{"EffectiveLimits", summary.EffectiveLimits, "memory", "128Mi"},
+	}
+	for _, ch := range checks {
+		wantQty := k8sresource.MustParse(ch.want)
+		gotQty, ok := ch.got[ch.key]
+		if !ok {
+			t.Errorf("%s missing %s", ch.name, ch.key)
+			continue
+		}
+		if gotQty.Cmp(wantQty) != 0 {
+			t.Errorf("%s[%s]: got %s, want %s", ch.name, ch.key, gotQty.String(), wantQty.String())
+		}
+	}
 }
