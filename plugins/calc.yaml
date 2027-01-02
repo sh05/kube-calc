@@ -17,26 +17,26 @@ spec:
           os: linux
           arch: amd64
       uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_linux_amd64.tar.gz
-      sha256: "REPLACE_WITH_SHA256"
+      sha256: "0d024c7f80d1ae4d6205482a334dd81dd37daada66d6c0561a8620f4881cc285"
       bin: kubectl-calc
     - selector:
         matchLabels:
           os: linux
           arch: arm64
       uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_linux_arm64.tar.gz
-      sha256: "REPLACE_WITH_SHA256"
+      sha256: "33c1aaad71f5b0c04ce4b849e585f33da3808fa84afb934ba1fc01713a69c894"
       bin: kubectl-calc
     - selector:
         matchLabels:
           os: darwin
           arch: amd64
       uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_darwin_amd64.tar.gz
-      sha256: "REPLACE_WITH_SHA256"
+      sha256: "b6cff37e5a9c7f71d412394975378e58bc5b15a316b47ab49be4d91d3cf62951"
       bin: kubectl-calc
     - selector:
         matchLabels:
           os: darwin
           arch: arm64
       uri: https://github.com/sh05/kube-calc/releases/download/v0.1.0/kube-calc_0.1.0_darwin_arm64.tar.gz
-      sha256: "REPLACE_WITH_SHA256"
+      sha256: "64083890ed0900aefb64330518a84645cbd55e4997946cb27de777af6b0681ef"
       bin: kubectl-calc
